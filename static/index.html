@@ -152,10 +152,11 @@
                 <label id="portraitLabel" hidden>Look name<input id="portraitName" maxlength="48" autocomplete="off"></label>
                 <label class="computeLabel" id="fitComputeLabel">Expression rendering<select id="fitCompute"></select></label>
                 <p id="terms"></p>
-                <label id="rightsLine" hidden><input type="checkbox" id="rights"> I have permission to animate this adult, non-public likeness and process facial data on the selected backend.</label>
+                <label id="rightsLine" hidden><input type="checkbox" id="rights"> I have permission for everyone shown. All are fully clothed, non-public adults. Check faces locally before preparing a single face on the selected backend.</label>
                 <p id="phrase"></p>
                 <div class="actions">
                   <button id="approve" type="button"></button>
+                  <button id="pairPhoto" type="button" hidden>Use two speakers</button>
                   <button id="editDraft" type="button">Edit</button>
                   <button id="discard" type="button">Dismiss</button>
                 </div>
@@ -181,7 +182,7 @@
               <div id="newLookPanel" hidden>
                 <label class="computeLabel">Expression rendering<select id="compute"></select></label>
                 <p id="computeNote"></p>
-                <p>Describe the face and hair in chat, or preview a portrait before rendering expressions.</p>
+                <p>Describe the face and hair in chat, or upload a photo. For two people, choose Use two speakers in the preview.</p>
                 <div class="actions"><button type="button" id="describeLook">Describe a look</button><button type="button" id="uploadLook">Upload portrait</button></div>
                 <input type="file" id="lookFile" hidden accept="image/png,image/jpeg,image/webp">
                 <p>One front-facing adult, fully clothed. Original saved privately to Photos. This upload skips automatic analysis.</p>

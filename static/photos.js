@@ -216,6 +216,7 @@
     ui.prepare.textContent=fit?.status==='ready'?'Use face':pending(fit)?'Preparing…':fit?.status==='error'?'Retry guest':'New guest';
     ui.prepare.disabled=(!!inProgress && fit?.status!=='ready');
 
+    ui.fullBody.textContent=fit?.face_error?'Use two speakers':'Full body';
     ui.fitResult.textContent=fit?.status==='error'?fit.message:'';
     ui.fitResult.hidden=!ui.fitResult.textContent;
     ui.fitResult.className='ph-error';
@@ -393,7 +394,7 @@
       if(fit?.status==='ready')return activate(fit);
       return window.makeover.preview(current(),fit,'guest');
     });
-    ui.fullBody=btn('Full body',()=>window.ensemble.open(current()));
+    ui.fullBody=btn('Full body',()=>window.ensemble.open(current(),!!profileOf(current().id)?.face_error));
     ui.fitResult=el('p');
     ui.analyze=btn('Analyze',()=>analyze(current()),'','star');
     d.append(group(ui.preview,info,clear),ui.caption,group(ui.use,ui.appearance,ui.prepare,ui.fullBody,ui.analyze),ui.fitResult,editor());

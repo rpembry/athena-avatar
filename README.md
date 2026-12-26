@@ -59,3 +59,7 @@ Each authenticated account has a private collection. Use **My avatars** to creat
 Choose a saved character in either full-body slot to use that character’s name, face and voice. A custom speaker uses the slot’s voice setting. The collection size does not change the limit of two active slots or one reply at a time. A withdrawn or hidden appearance must be replaced or made available before the character can use it again. Sharing a prepared appearance does not include any character record or notes. The demo cannot access the collection.
 
 Keep the per-account avatar database, private vault, visibility preferences and library together in backups. These files, including archived revisions, are private and excluded from the source tree.
+
+### Recovering a two-person photograph
+
+A single portrait fit expects one person. Choose **Use two speakers** in the portrait review or an earlier face-count error to reopen the same saved photo in the full-body editor. Local detection after approval also redirects a pair before submitting a single-face fit. Confirm permission for everyone shown, check the numbered boxes, then choose each speaker's ready avatar or prepare each crop independently. Each new crop requires separate approval. The original photo stays in your library.

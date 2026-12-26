@@ -73,6 +73,8 @@ window.makeover=(()=>{
     $('rightsLine').hidden=!fit||item.generated;
     $('portraitLabel').hidden=$('proposalImage').hidden=!fit;
     $('editDraft').hidden=fit;
+    $('pairPhoto').hidden=!fit||!!item.crop;
+    if(fit&&!item.crop)$('proposalDescription').textContent='One person? Approve a single face below. For two, choose Use two speakers.';
     $('approve').disabled=fit;
     $('approve').textContent=fit?'Approve & prepare':'Approve paid image';
     $('phrase').textContent=fit?'':'Say or type “Please approve the paid image '+item.code+'”';
@@ -115,7 +117,7 @@ window.makeover=(()=>{
     $('designKind').value=type;$('designKind').onchange();$('designText').value=description;
     $('tailor').open=true;$('tailor').scrollIntoView({block:'nearest'});$('designText').focus();
   }
-  async function preview(photo,retry=null,character='avatar'){
+  async function preview(photo,retry=null,character='avatar',crop=''){
     if(!photo||!['photo','portrait'].includes(photo.type))throw Error('Choose a portrait or photo in Photos first.');
     if(posting)return;
     const existing=faces.find(f=>f.photo_id===photo.id && (character==='avatar'?f.character==='avatar':f.character===f.id));
@@ -127,7 +129,7 @@ window.makeover=(()=>{
     try{generated=(await gallery.request('/portrait-origin/'+photo.id)).generated===true}catch{}
     if(serial!==portraitEpoch)return;
     const prior=retry||existing;
-    show({kind:'fit',character,backend:prior?.backend||chosen,photo,generated,retry:prior,loaded:false});
+    show({kind:'fit',character,backend:prior?.backend||chosen,photo,generated,retry:prior,loaded:false,crop,label:crop});
   }
   async function generate(item){
     status('Creating one '+item.type+'… You can keep talking.',true);
@@ -148,8 +150,24 @@ window.makeover=(()=>{
     studio.uploaded(p,'ready');
     try{await studio.usePhoto(p)}catch{studio.notice('Saved to '+where+'. Choose it again to apply.')}
   }
+  function openPair(photo){
+    if(!photo||!window.ensemble?.open(photo,true))throw Error('Open the original in Photos and choose Full body.');
+    clear();status('');
+    for(const f of faces)if(f.face_error&&f.photo_id===photo.id)dismissed.add(f.id);
+    refresh(faces,active,false);
+  }
   async function fit(item,name){
     const photo=item.photo;
+    // Consent is required before this local check. Never submit a group image
+    // to a single-face worker or spend a previous approval on a new crop.
+    const result=await gallery.request('/body/detect',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({photo:photo.id,confirm:true})});
+    if(item.revision!==revision)return;
+    const count=result.boxes.length;
+    if(count===2&&!item.crop){openPair(photo);return}
+    if(count!==1)throw Error(count===0?
+      'No face was detected. Try a clearer front view, or use Full body to place the boxes manually.':
+      'Choose a photo of one or two people with separate, unobstructed faces.');
     const options={method:'POST',headers:{'X-Avatar-Consent':'yes'}};
     let path;
     if(resolveBackend(item).id==='modal'){
@@ -161,6 +179,7 @@ window.makeover=(()=>{
       const response=await fetch(studioPath(photo.url));
       if(!response.ok)throw Error('The original is unavailable. Reopen the portrait in Photos.');
       options.body=await response.blob();
+      if(item.revision!==revision)return;
       path='/profiles?'+new URLSearchParams({name,character:item.character,photo_id:photo.id,backend:item.backend});
     }
     const f=await gallery.request(path,options);
@@ -296,6 +315,7 @@ window.makeover=(()=>{
       progress.setAttribute('aria-label','Expression preparation');info.append(progress);
       actions.append(button('Cancel fit',()=>cancel(f)));
     }else{
+      if(f.face_error&&f.photo_id)actions.append(button('Use two speakers',()=>openPair(gallery.find(f.photo_id)),true));
       if(f.status==='ready')actions.append(button('Use look',()=>gallery.activate(f),true));
       else if(f.can_retry&&f.photo_id)actions.append(button('Review & retry',async()=>{
         const photo=gallery.find(f.photo_id);
@@ -361,6 +381,9 @@ window.makeover=(()=>{
     };
     for(const id of ['designKind','designText'])$(id).addEventListener('input',()=>{if(proposal?.kind==='design')clear()});
     $('editDraft').onclick=()=>edit(proposal.type,proposal.description);
+    $('pairPhoto').onclick=()=>run(()=>{
+      if(!posting&&proposal?.kind==='fit')openPair(proposal.photo);
+    });
     $('discard').onclick=()=>{clear();status('Proposal dismissed.')};
     $('rights').onchange=()=>{$('approve').disabled=!proposal?.loaded||!$('rights').checked};
     $('approve').onclick=()=>{const current=proposal;run(()=>current?.kind==='local'?applyLocal(current):submit(current))};

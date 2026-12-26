@@ -212,12 +212,21 @@
     }else $('fullImage').removeAttribute('src');
     check();status(source?'Confirm permission, then find faces or place the boxes manually.':'');
   }
-  function open(photo){
+  function open(photo,pair=false){
     if(!loaded||!window.fullframe){alertUser('Wait until the studio is ready.');return}
-    if(busy)return;
+    if(busy){alertUser('Wait for the current photo to finish loading.');return false}
+    if(pair&&(!photo||!gallery.fullPhotos().some(p=>p.id===photo.id))){
+      alertUser('Choose an available private photo first.');return false;
+    }
     root.hidden=false;panel('ward');refresh();
-    if(photo&&gallery.fullPhotos().some(p=>p.id===photo.id)&&photo.id!==source?.id)select(photo);
-    root.scrollIntoView({block:'nearest',behavior:'smooth'});
+    if(pair){
+      select(photo);
+      $('fullCount').value='2';detected=true;defaults();check();
+      status('Confirm permission for both people. Then check each box and prepare the faces separately.');
+    }else if(photo&&gallery.fullPhotos().some(p=>p.id===photo.id)&&photo.id!==source?.id)select(photo);
+    if(source&&makeover.proposal()?.photo?.id===source.id)makeover.clear();
+    root.scrollIntoView({block:'start',behavior:'smooth'});
+    return true;
   }
   function exit(){
     ++epoch;busy=$('fullInputs').disabled=false;
@@ -256,9 +265,9 @@
     const p=await post('/body/crop',{photo:source.id,box:boxes[i]});
     if(epoch!==version)return;
     gallery.photoUpdated(p);
-    await makeover.preview(p);
+    await makeover.preview(p,null,'avatar',field('Name',i).value.trim()||'Model '+number(i));
     if(epoch!==version)return;
-    status('Review the saved portrait before starting a fit. Once ready, select it under Ready face.');
+    status('Review the crop for Model '+number(i)+'. Prepare each face separately. Choose the completed looks under Ready face.');
   }
   function snapshot(animate){
     const people=slots.slice(0,count()).map(i=>({

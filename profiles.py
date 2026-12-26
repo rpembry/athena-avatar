@@ -54,7 +54,7 @@ ASSETS = (
 )
 FAILURES = {
     "format": "Upload a single still JPEG, PNG or WebP, at least 256 pixels on each side and up to 24 megapixels.",
-    "faces": "Use a portrait showing exactly one clear face.",
+    "faces": "This fit needs one visible face. For a photo of two people, open a two-speaker scene and prepare each face separately.",
     "small": "Try a closer portrait. The face is too small to fit reliably.",
     "angle": "Try a portrait facing the camera.",
     "timeout": "{label} reached the time limit. Review the fit before retrying.",
@@ -219,6 +219,8 @@ def describe(folder):
     result["can_retry"] = result["status"] in ("error", "cancelled") and bool(
         state.get("source_sha256")
     )
+    if state.get("message") == "faces" and result["status"] == "error" and result["photo_id"]:
+        result["face_error"] = True
     if result.get("shared"):
         result["backend"] = "shared"
     return result
