@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <title>Avatar · Avatar studio</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="avatar.css">
+    <link rel="stylesheet" href="preferences.css">
+    <link rel="stylesheet" href="photos.css">
+    <script defer src="preferences.js"></script>
+    <script defer src="photos.js"></script>
+    <link rel="stylesheet" href="appearances.css">
+    <script defer src="appearances.js"></script>
+    <script defer src="world.js"></script>
+    <script defer src="studio.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand"><img width="32" height="32" src="mark.svg" alt="" />Avatar <small class="edition" id="identity">Avatar studio</small></div>
+        <div class="headtools">
+          <button class="quiet" id="preview" disabled title="Render a sample with the configured recording. No API charge.">
+            <svg viewBox="0 0 24 24"><path d="M7 4l12 8L7 20Z" fill="currentColor"/></svg>
+            <span>Preview</span>
+          </button>
+          <details id="spend">
+            <summary>
+              <span>Est.</span> <b id="tabCost">$0.0000</b>
+              <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
+            </summary>
+            <div class="sheet">
+              <h2>Voice usage</h2>
+              <div class="line"><span>Last reply</span><b id="lastCost">—</b></div>
+              <div class="line"><span>This tab</span><b id="sessionCost">$0.0000</b></div>
+              <div class="line"><span>All live chats</span><b id="totalCost">—</b></div>
+              <small id="receipts"></small>
+              <p>
+                Estimates use OpenAI’s reported tokens and
+                <a
+                  target="_blank"
+                  rel="noreferrer"
+                  href="https://developers.openai.com/api/docs/models/gpt-realtime-2.1"
+                  >published rates</a
+                >. The offline sample does not use the voice API.
+              </p>
+            </div>
+          </details>
+          <button class="quiet" id="journal" title="Memories and saved work" aria-label="Memories"><svg viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg><span>Memories</span></button>
+          <button class="quiet" id="preferences" title="Models and preferences" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg><span>Settings</span></button>
+          <button id="reset" class="quiet" title="Clear this conversation and start fresh">
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M10 14l1-4 8-8 3 3-8 8-4 1Z"
+              /></svg
+            ><span>New chat</span>
+          </button>
+        </div>
+      </header>
+      <div class="layout">
+        <section id="studio" aria-label="Live conversation">
+          <div class="screen">
+            <canvas
+              width="1920"
+              height="1080"
+              id="view"
+              role="img"
+              aria-label="Animated conversational avatar"
+            ></canvas>
+            <div id="garments" hidden></div>
+            <button type="button" id="wx" title="Weather &amp; ZIP code" aria-label="Weather and ZIP code"><span id="wxMode" hidden>Simulated</span><span id="wxTemp">Weather</span><span id="wxPlace">Local weather</span></button>
+            <div class="indicator"><i></i><span id="status" role="status">Getting ready</span></div>
+            <div id="floating">
+              <button id="sound" class="circle" aria-label="Mute reply" title="Mute reply">
+                <svg viewBox="0 0 24 24">
+                  <path d="M3 9h4l5-4v14l-5-4H3z" />
+                  <path id="waves" d="M16 9q3 3 0 6M19 5q6 7 0 14" />
+                </svg>
+              </button>
+              <button id="wide" class="circle" aria-label="Full screen" title="Full screen">
+                <svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5" /></svg>
+              </button>
+            </div>
+            <div id="caption" hidden><span></span></div>
+          </div>
+          <div class="deck">
+            <div id="compose">
+              <button class="mint" id="talk" disabled>
+                <svg viewBox="0 0 24 24">
+                  <rect x="9" y="2" width="6" height="13" rx="3" />
+                  <path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8" /></svg
+                ><span>Talk</span>
+              </button>
+              <form id="ask">
+                <input
+                  type="text"
+                  id="text"
+                  placeholder="Type a message…"
+                  aria-label="Type a message"
+                  autocomplete="off"
+                  spellcheck="true"
+                  required
+                /><button
+                  id="send"
+                  class="circle"
+                  aria-label="Send message"
+                  title="Send message"
+                  disabled
+                >
+                  <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" /></svg>
+                </button>
+              </form>
+              <button
+                class="quiet"
+                id="call"
+                title="Listen after each reply and send after a pause"
+                disabled
+              >
+                <svg viewBox="0 0 24 24"><path d="M4 9v6m4-10v14m4-17v20m4-16v12m4-9v6" /></svg
+                ><span>Start call</span>
+              </button>
+            </div>
+            <div class="under">
+              <p id="tip">Tap Talk for one message or start a hands-free call.</p>
+              <button
+                id="cc"
+                aria-pressed="true"
+                title="Show or hide reply captions"
+                aria-label="Reply captions"
+              >
+                CC
+              </button>
+            </div>
+            <p id="alert" role="alert" hidden></p>
+            <section id="proposal" class="projectCard" aria-label="Review proposal" hidden>
+              <img id="proposalImage" alt="Portrait to be fitted" hidden>
+              <div>
+                <h2 id="proposalTitle"></h2>
+                <p id="proposalDescription"></p>
+                <label id="portraitLabel" hidden>Look name<input id="portraitName" maxlength="48" autocomplete="off"></label>
+                <label class="computeLabel" id="fitComputeLabel">Expression rendering<select id="fitCompute"></select></label>
+                <p id="terms"></p>
+                <label id="rightsLine" hidden><input type="checkbox" id="rights"> I have permission to animate this adult, non-public likeness and process facial data on the selected backend.</label>
+                <p id="phrase"></p>
+                <div class="actions">
+                  <button id="approve" type="button"></button>
+                  <button id="editDraft" type="button">Edit</button>
+                  <button id="discard" type="button">Dismiss</button>
+                </div>
+              </div>
+            </section>
+            <p id="designNote" class="projectCard" role="status" hidden></p>
+            <section id="jobs" aria-label="Expression preparation" aria-live="polite"></section>
+          </div>
+        </section>
+        <aside>
+          <nav aria-label="Studio panels">
+            <button id="ward" aria-pressed="true">Wardrobe</button
+            ><button id="photosTab" aria-pressed="false">Photos</button><button id="chat" aria-pressed="false">Chat <span id="count"></span></button>
+          </nav>
+          <section id="closet">
+            <div class="section-head"><h1>Dress Avatar</h1><button id="original" type="button">Reset look</button></div>
+            <section id="appearances" aria-label="Avatar’s appearances">
+              <div class="changeFace">
+                <img id="portraitIcon" src="back.jpg" alt="">
+                <label>Appearance<select id="facePicker" aria-label="Choose appearance"><option value="avatar">Avatar · Original</option></select></label>
+                <button type="button" id="newLook" aria-expanded="false" aria-controls="newLookPanel">＋ New look</button>
+              </div>
+              <div id="newLookPanel" hidden>
+                <label class="computeLabel">Expression rendering<select id="compute"></select></label>
+                <p id="computeNote"></p>
+                <p>Describe the face and hair in chat, or preview a portrait before rendering expressions.</p>
+                <div class="actions"><button type="button" id="describeLook">Describe a look</button><button type="button" id="uploadLook">Upload portrait</button></div>
+                <input type="file" id="lookFile" hidden accept="image/png,image/jpeg,image/webp">
+                <p>One front-facing adult, fully clothed. Original saved privately to Photos. This upload skips automatic analysis.</p>
+              </div>
+            </section>
+            <div id="looks" role="group" aria-label="Choose a role"></div>
+            <section id="savedFits" aria-label="Saved outfits" hidden>
+              <div class="fitTitle"><h2>Saved outfits <span id="fitCount"></span></h2><button id="addFit" type="button">Add outfit</button></div>
+              <input type="search" id="findFit" aria-label="Find a saved outfit" placeholder="Find an outfit…" hidden>
+              <div id="fitList" role="group" aria-label="Wear a saved outfit"></div>
+              <p id="fitEmpty" hidden>No matching outfits.</p>
+            </section>
+            <div class="styles">
+              <label>Hat<select id="hat"><option value="none">No hat</option><option value="beret">Beret</option><option value="fedora">Fedora</option><option value="cowboy">Western</option><option value="crown">Tiara</option></select></label>
+              <label>Jewelry<select id="necklace"><option value="pendant">Pendant</option><option value="pearls">Pearls</option><option value="none" selected>None</option></select></label>
+              <label>Scene<select id="scene"><option value="window">Weather window</option><option value="library">Library</option><option value="space">Observatory</option><optgroup id="savedScenes" label="Saved scenes" hidden></optgroup></select></label>
+              <label>Fabric<div class="fabric"><input type="color" id="color" value="#20465c" title="Tint fabric"><button type="button" id="natural">Original</button></div></label>
+              <label>Weather<select id="skyChoice"><option value="live">Live weather</option><option value="original">As pictured</option><option value="clear">Clear</option><option value="partly">Partly cloudy</option><option value="cloudy">Overcast</option><option value="rain">Rain</option><option value="snow">Snow</option><option value="storm">Storm</option><option value="fog">Fog</option></select></label>
+              <label>Time of day<select id="dayChoice"><option value="auto">Automatic</option><option value="day">Day</option><option value="sunset">Sunset</option><option value="night">Night</option></select></label>
+            </div>
+            <div id="conditions"><span id="conditionLabel">Live weather</span><button type="button" id="backLive" hidden>Return to live weather</button></div>
+            <details id="tailor">
+              <summary><span>＋</span> Design a look or scene</summary>
+              <div>
+                <select id="designKind" aria-label="Design type"><option value="outfit">New outfit</option><option value="scene">New scene</option><option value="appearance">New appearance</option></select>
+                <textarea id="designText" rows="3" maxlength="1200" aria-label="Description" placeholder="A midnight blue silk jacket with silver embroidery…"></textarea>
+                <p>Generate with OpenAI using this description. Clothing also uses Avatar’s original studio portrait. Each design is billed separately and saved to Photos. You can request a fresh variation or reuse a saved result. Numeric seeds are unavailable.</p>
+                <button type="button" id="designGo">Review design</button>
+                <output id="designResult" role="status"></output>
+              </div>
+            </details>
+            <p class="example">Try “Design a new emerald velvet jacket.”</p>
+          </section>
+          <section id="photos" hidden></section>
+          <section id="thread" hidden aria-label="Conversation">
+            <div id="history" role="log" aria-live="polite">
+              <p id="empty">
+                Your messages and replies will appear here. Voice messages stay off the
+                transcript.
+              </p>
+            </div>
+          </section>
+        </aside>
+      </div>
+      <footer>
+        <div>
+          <strong>AI avatar</strong> <span>·</span> AI speech <span>·</span> Realtime
+        </div>
+        <details id="privacy">
+          <summary>How audio works</summary>
+          <div class="sheet">
+            <h2>Voice &amp; privacy</h2>
+            <p>
+              Talk records one message. Press Send when you’re done, or cancel with Esc. Start call
+              listens again after each reply and sends automatically when you pause. End call turns
+              the microphone off.
+            </p>
+            <p>
+              Studio commands are checked locally. Conversation turns can go to OpenAI and the selected providers. Speech drives the lips, cheeks and jaw on this device. Preview reuses a recording and incurs no voice charge. This app keeps
+              usage receipts on disk, with no message text or recordings. Photos, memories, generated files and settings persist in the studio. Closing the tab ends the
+              session.
+            </p>
+          </div>
+        </details>
+      </footer>
+    </main>
+    <dialog id="weatherDialog">
+      <form method="dialog"><button class="wxClose" aria-label="Close">×</button></form>
+      <h2>Weather window</h2><p id="wxCurrent"></p><button type="button" id="restoreWeather" hidden>Return to live weather</button><p id="wxReading"></p>
+      <form id="zipForm"><label>U.S. ZIP code<input id="zip" name="zip" value="" inputmode="numeric" pattern="[0-9]{5}" required maxlength="5"></label><button>Save</button></form>
+      <p id="wxStatus"></p><small>Illustrated view using local conditions. Updated every 10 minutes. <a id="wxSource" target="_blank" rel="noreferrer"></a></small>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

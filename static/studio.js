@@ -1,0 +1,838 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const stage = $('studio'),
+  canvas = $('view'),
+  pen = canvas.getContext('2d', { alpha: false });
+const looks = [
+  ['everyday', 'Everyday', 'Knit sweater', 'everyday', '39% 100%'],
+  ['strategist', 'Strategist', 'Blazer', 'strategist', '72% 100%'],
+  ['astronaut', 'Astronaut', 'Flight suit', 'pilot', '21% 100%'],
+  ['cartographer', 'Cartographer', 'Cloak', 'cartographer', '74% 98%'],
+];
+let selected = 0,
+  lastDraw = 0,
+  base,
+  poses = [],
+  loaded = false;
+let socket,
+  online = false,
+  current = 0,
+  phase = 'connecting',
+  call = false,
+  captions = true,
+  muted = false;
+let ac,
+  volume,
+  source,
+  recorder,
+  mic,
+  worklet,
+  micEpoch = 0;
+let messageCount = 0,
+  answer,
+  turn = null,
+  spent = 0,
+  incomplete = 0,
+  tab = 'ward';
+let pieces = [],
+  heard = false,
+  noise = 0.002,
+  quiet = 0,
+  onset = 0,
+  barging = false,
+  voiceProposal = null;
+const micIcon = $('talk').querySelector('svg').innerHTML;
+const stopIcon = '<rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/>';
+const waveIcon = $('waves').getAttribute('d');
+const statusText = {
+  connecting: 'Getting ready',
+  idle: 'Ready',
+  permission: 'Allow microphone',
+  listening: 'Listening',
+  waiting: 'Thinking',
+  speaking: 'Speaking',
+  stopping: 'Stopping',
+  offline: 'Disconnected',
+};
+const clothes = [],
+  buttons = [];
+function alertUser(s = '') {
+  $('alert').hidden = !s;
+  $('alert').textContent = s;
+}
+function state(next) {
+  phase = next;
+  stage.dataset.state = next;
+  const openMic = !!(mic && call);
+  stage.dataset.listening = String(openMic || next === 'listening');
+  $('status').textContent = openMic && next === 'speaking' ? 'Speaking · mic on'
+    : openMic && next === 'waiting' ? 'Thinking · mic on'
+    : barging && openMic ? 'Listening' : statusText[next];
+  const busy = ['waiting', 'speaking'].includes(next);
+  const recording = next === 'listening';
+  const idle = next === 'idle';
+  const blocked = !loaded || !online || ['stopping', 'permission'].includes(next);
+  $('talk').disabled = blocked;
+  $('preview').disabled = blocked || !idle || call;
+  $('call').disabled = !call && (blocked || (!idle && !recording && !busy));
+  $('talk').classList.toggle('stop', busy);
+  $('talk').querySelector('span').textContent = busy ? 'Interrupt' : recording ? 'Send' : 'Talk';
+  $('talk').querySelector('svg').innerHTML = busy ? stopIcon : micIcon;
+  $('call').classList.toggle('live', call || recording);
+  $('call').querySelector('span').textContent = call
+    ? 'End call'
+    : recording
+      ? 'Cancel'
+      : 'Start call';
+  $('call').title = call
+    ? 'End call and release microphone'
+    : recording
+      ? 'Discard recording'
+      : 'Keep the mic on and interrupt by speaking';
+  $('reset').disabled = !online || next === 'stopping';
+  $('text').disabled = recording || next === 'permission';
+  $('tip').textContent = {
+    connecting: 'Loading the local avatar…',
+    offline: 'Reconnecting to the local avatar…',
+    idle: 'Talk records one message. Start call sends when you pause.',
+    permission: 'Your browser will ask for microphone access.',
+    listening: call
+      ? 'Listening for your turn. Pause to send, or choose End call.'
+      : 'Choose Send to share with OpenAI or Cancel to discard.',
+    waiting: call ? 'Mic on. Speak to interrupt while I think.' : turn?.sample ? 'Rendering the recorded greeting on this device. No voice charge.' : 'Waiting for a reply. Press Esc to interrupt.',
+    speaking: call
+      ? 'Mic on. Just speak to interrupt. Pause to send your next message.'
+      : 'You can interrupt or pick another role.',
+    stopping: barging ? 'Listening. Keep speaking.' : 'Finishing the turn…',
+  }[next];
+  refreshInput();
+}
+function refreshInput() {
+  $('send').disabled =
+    !online ||
+    !loaded ||
+    !$('text').value.trim() ||
+    !['idle', 'speaking', 'waiting'].includes(phase);
+}
+function panel(name) {
+  tab = name;
+  $('ward').setAttribute('aria-pressed', name === 'ward');
+  $('chat').setAttribute('aria-pressed', name === 'chat');
+  $('closet').hidden = name !== 'ward';
+  $('thread').hidden = name !== 'chat';
+  $('photos').hidden=name!=='photos';
+  $('photosTab').setAttribute('aria-pressed', name==='photos');
+  if(name==='photos'||name==='ward')window.gallery?.review();
+  $('history').scrollTop = $('history').scrollHeight;
+}
+$('photosTab').onclick=()=>panel('photos');
+$('ward').onclick = () => panel('ward');
+$('chat').onclick = () => panel('chat');
+function choose(idx) {
+  selected = idx;
+  window.studio?.role?.(idx);
+  buttons.forEach((b, j) => b.setAttribute('aria-pressed', j === idx));
+  clothes.forEach((img, j) => img.classList.toggle('on', j === idx));
+}
+for (const [i, [key, name, desc, file, pos]] of looks.entries()) {
+  const url = file + '.png';
+  if (i) {
+    const img = new Image();
+    img.src = url;
+    img.alt = '';
+    img.className = 'outfit';
+    $('garments').appendChild(img);
+    clothes[i] = img;
+  }
+  const b = document.createElement('button');
+  b.className = 'look';
+  b.innerHTML =
+    '<div class="thumb"></div><div class="copy"><strong>' +
+    name +
+    '</strong><small>' +
+    desc +
+    '</small></div><svg viewBox="0 0 24 24"><path d="m4 12 5 5 11-11" stroke-width="2.6"/></svg>';
+  b.querySelector('.thumb').style.backgroundImage = 'url(' + url + ')';
+  b.querySelector('.thumb').style.backgroundPosition = pos;
+  b.onclick = () => choose(i);
+  buttons.push(b);
+  $('looks').append(b);
+}
+choose(0);
+function logMessage(who, text, kind = '') {
+  $('empty').hidden = true;
+  let row = document.createElement('div');
+  row.className = 'msg ' + kind;
+  const label = document.createElement('b'),
+    value = document.createElement('span');
+  label.textContent = who;
+  value.textContent = text;
+  row.append(label, value);
+  $('history').append(row);
+  $('history').scrollTop = $('history').scrollHeight;
+  if (kind === 'user') $('count').textContent = ++messageCount;
+  return value;
+}
+function money(v) {
+  return '$' + v.toFixed(5);
+}
+function totals(t) {
+  $('tabCost').textContent = money(spent) + (incomplete ? ' + ?' : '');
+  $('sessionCost').textContent = $('tabCost').textContent;
+  $('totalCost').textContent = money(t.usd) + (t.gaps || t.pending ? ' + ?' : '');
+  $('receipts').textContent =
+    t.turns +
+    ' live requests' +
+    (t.gaps || t.pending ? ' · ' + (t.gaps + t.pending) + ' unconfirmed' : ' · token estimates');
+}
+function image(url) {
+  const img = new Image();
+  img.src = url;
+  return img.decode().then(() => img);
+}
+async function load() {
+  base = await image('back.jpg');
+  pen.drawImage(base, 0, 0);
+  // Store compressed idle frames. Decode only the ones being shown.
+  await Promise.all(clothes.filter(Boolean).map((img) => img.decode()));
+  async function motion(i){
+    const data=await (await fetch('gestures/'+i+'.bin')).arrayBuffer();
+    const view=new DataView(data), frames=[];
+    for(let pos=0;pos<data.byteLength;){
+      const n=view.getUint32(pos,true);
+      pos+=4;
+      if(!n || pos+n>data.byteLength) throw Error('Incomplete gesture');
+      frames.push(new Blob([new Uint8Array(data,pos,n)],{type:'image/jpeg'}));
+      pos+=n;
+    }
+    return frames;
+  }
+  const first=await motion(0);
+  const saved=poses=Array(6).fill(first);
+  // An idle sequence can be reused while the other expressions arrive.
+  resting = await createImageBitmap(poses[0][0]);
+  await startWorld();
+  paint(0,resting);
+  loaded = true;
+  if (online) state('idle');
+  requestAnimationFrame(tick);
+  for(const i of [2,4,1,3,5]){
+    try{
+      const frames=await motion(i);
+      while(poses===saved && gesture===i)await new Promise(r=>setTimeout(r,180));
+      saved[i]=frames;
+    } catch { /* The first idle sequence is available offline. */ }
+  }
+}
+const tile=document.createElement('canvas'),edge=document.createElement('canvas');
+tile.width=tile.height=edge.width=edge.height=512;
+const face=tile.getContext('2d'),mask=edge.getContext('2d');
+const gradient=mask.createImageData(512,512);
+for(let y=0;y<512;y++)for(let x=0;x<512;x++){
+  const d=Math.min(x,511-x,y,511-y);
+  const u=Math.max(0,Math.min(1,(d-2)/32));
+  gradient.data[(y*512+x)*4+3]=Math.round(255*u*u*(3-2*u));
+}
+mask.putImageData(gradient,0,0);
+let resting,gesture=0,idleFrame=0,decoding=false,idleEpoch=0;
+function paint(idx,bitmap){
+  if(!bitmap)bitmap=resting;
+  if(!bitmap)return;
+  face.globalCompositeOperation='copy';
+  face.drawImage(bitmap,0,0);
+  face.globalCompositeOperation='destination-in';
+  face.drawImage(edge,0,0);
+  window.studio.paint(tile);
+}
+function nextGesture(){
+  let candidates=phase==='listening'?[2,3,0,3,1]:phase==='waiting'?[4,5]:[0,1,2,0,1];
+  candidates=candidates.filter(k=>k!==gesture);
+  gesture=candidates[Math.floor(Math.random()*candidates.length)];
+  idleFrame=0;
+}
+async function breathe(now){
+  if(decoding || now-lastDraw<39 || !poses.length) return;
+  decoding=true;
+  const epoch=idleEpoch;
+  lastDraw=now-Math.min(15,Math.max(0,now-lastDraw-40));
+  try{
+    const bitmap=await createImageBitmap(poses[gesture][idleFrame]);
+    if(epoch===idleEpoch && (!turn || turn.start===null)){
+      paint(0,bitmap);
+      if(phase==='waiting' && gesture<4){
+        if(idleFrame<poses[gesture].length/2)idleFrame-=2;
+        else idleFrame+=2;
+        if(idleFrame<=0)nextGesture();
+      }else idleFrame++;
+      if(idleFrame>=poses[gesture].length)nextGesture();
+    }
+    bitmap.close();
+  }finally{decoding=false;}
+}
+function clockAtSpeakers(){
+  const stamp=ac.getOutputTimestamp?.();
+  if(stamp?.performanceTime>0 && stamp.contextTime>0){
+    return Math.min(ac.currentTime,stamp.contextTime+Math.min(.050,Math.max(0,(performance.now()-stamp.performanceTime)/1000)));
+  }
+  return ac.currentTime-(ac.outputLatency||0);
+}
+function subtitle(text) {
+  $('caption').hidden = !captions || !text;
+  $('caption').firstElementChild.textContent = text || '';
+}
+function showWords(t, seconds) {
+  if (!t.text?.trim()) return;
+  if(t.sample){
+    const part=seconds<1.57?0:seconds<3.44?1:2;
+    if(t.part!==part){
+      const lines=['Hello.', 'Choose a role', 'to get started.'];
+      subtitle(lines[part]);
+      answer.textContent=lines.slice(0,part+1).join(' ');
+      t.part=part;
+    }
+    return;
+  }
+  // The Realtime API streams text ahead of the wave. Only display enough
+  // words for the audio that has reached the speakers.
+  const words = t.text.trim().split(/\s+/);
+  // Until a receipt provides the final speech duration, estimate the
+  // rate conservatively. Network delivery is faster than actual playback.
+  const duration = t.duration || (t.ended ? t.rxSamples / 24000 : 0);
+  const rate = duration ? words.length / duration : 2.8;
+  const limit = Math.max(t.shown, Math.min(words.length, Math.ceil((seconds + 0.22) * rate)));
+  if (limit === t.shown && t.lastText === t.text) return;
+  t.shown = limit;
+  t.lastText = t.text;
+  const excerpt = words.slice(0, limit).join(' ');
+  answer.textContent = excerpt;
+  if (tab === 'chat') $('history').scrollTop = $('history').scrollHeight;
+  const slice = words.slice(Math.floor((limit - 1) / 8) * 8, limit);
+  subtitle(slice.join(' '));
+}
+function tick(now) {
+  const t = turn;
+  if (t && t.start !== null) {
+    const clock = clockAtSpeakers();
+    while (t.scheduled.length && t.scheduled[0].when <= clock+.012) {
+      const q = t.scheduled.shift();
+      paint(q.pose, q.bitmap);
+      q.bitmap?.close();
+      lastDraw = now;
+      showWords(t, q.offset);
+    }
+    if (t.ended && t.next === t.received && !t.scheduled.length && clock >= t.until) {
+      if (t.text) answer.textContent = t.text;
+      finishTurn();
+    }
+  } else breathe(now);
+  requestAnimationFrame(tick);
+}
+async function ensureAudio() {
+  if (!ac) {
+    ac = new AudioContext({ sampleRate: 24000, latencyHint: 'interactive' });
+    volume = ac.createGain();
+    volume.gain.value = muted ? 0 : 1;
+    volume.connect(ac.destination);
+  }
+  if (ac.state !== 'running') await ac.resume();
+}
+function schedule(t) {
+  if (turn !== t) return;
+  if (t.start === null) {
+    const remote=location.protocol==='https:';
+    const minFrames=t.sample || remote || window.studio.context('sample').profile!=='avatar' ? 30 : 18;
+    if (!t.ended && t.ready.size < minFrames) return;
+    if (!t.ready.has(0)) {
+      if (t.ended && !t.received) finishTurn();
+      return;
+    }
+    idleEpoch++;
+    t.start = ac.currentTime + 0.075;
+    t.until = t.start;
+    state('speaking');
+  }
+  while (t.ready.has(t.next)) {
+    let frame = t.ready.get(t.next);
+    t.ready.delete(t.next++);
+    const buf = ac.createBuffer(1, frame.samples.length, 24000);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = frame.samples[i] / 32768;
+    const node = ac.createBufferSource();
+    node.buffer = buf;
+    node.connect(volume);
+    if (t.until < ac.currentTime) {
+      t.underruns++;
+      t.until = ac.currentTime + 0.065;
+    }
+    const when = t.until;
+    // Speaker time can have gaps during network stalls. Keep exact audio
+    // intervals independently of the animation clock or decoded frame count.
+    let span = t.spans.at(-1);
+    if (!span || span.end !== when) {
+      span = {when, end: when, offset: t.seconds};
+      t.spans.push(span);
+    }
+    span.end = when + buf.duration;
+    node.start(when);
+    t.nodes.add(node);
+    node.onended = () => t.nodes.delete(node);
+    t.scheduled.push({ when, pose: frame.pose, bitmap: frame.bitmap, offset: t.seconds });
+    t.seconds += buf.duration;
+    t.until += buf.duration;
+  }
+}
+async function receivePacket(bytes) {
+  const t = turn,
+    header = new DataView(bytes);
+  if (!t || header.getUint32(0, true) !== t.id) return;
+  const i = header.getUint32(4, true),
+    pos = header.getUint16(8, true),
+    n = header.getUint16(10, true);
+  const samples = new Int16Array(bytes, 12, n);
+  t.received++;
+  t.rxSamples += n;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(new Blob([bytes.slice(12 + 2 * n)], { type: 'image/jpeg' }));
+  } catch {
+    alertUser('A face frame could not be decoded. Audio will continue.');
+  }
+  if (turn !== t) {
+    bitmap?.close();
+    return;
+  }
+  t.ready.set(i, { pose: pos, samples, bitmap });
+  schedule(t);
+}
+function clearPlayback() {
+  if (!turn) return 0;
+  const t = turn;
+  turn = null;
+  const clock = t.start === null ? 0 : clockAtSpeakers();
+  let elapsed = 0;
+  for (const span of t.spans) {
+    if (clock < span.when) break;
+    elapsed = span.offset + Math.min(span.end, clock) - span.when;
+  }
+  for (const n of t.nodes) {
+    try {
+      n.stop();
+      n.disconnect();
+    } catch {}
+  }
+  for (const f of [...t.ready.values(), ...t.scheduled]) f.bitmap?.close();
+  idleEpoch++;
+  gesture=call?3:0; idleFrame=0;
+  if (loaded) paint(0,resting);
+  subtitle('');
+  return Math.floor(elapsed * 1000);
+}
+let nextAction = null;
+function finishTurn() {
+  clearPlayback();
+  state('idle');
+  window.makeover?.afterTurn();
+  if (call) rearm();
+}
+function interrupt(action = null, reset = false) {
+  window.makeover?.clearQueue();
+  if (!barging) clearUtterance();
+  const ms = clearPlayback();
+  if (answer && phase !== 'idle' && !reset && ['waiting', 'speaking'].includes(phase)) {
+    answer.textContent =
+      answer.textContent === '…' ? 'Interrupted' : answer.textContent.replace(/…+$/, '') + ' …';
+  }
+  nextAction = action;
+  if (online) {
+    state('stopping');
+    socket.send(JSON.stringify({ type: reset ? 'reset' : 'stop', turn: current, ms }));
+  }
+}
+function send(mode, data) {
+  if (!online || !loaded) return;
+  alertUser();
+  if (!['idle', 'listening'].includes(phase)) return;
+  const role = looks[selected];
+  if(mode !== 'sample' && mode!=='event') logMessage('You', mode === 'text' ? data : 'Voice message', 'user');
+  answer = logMessage(mode==='sample'? 'Preview · '+role[1] : role[1], '…');
+  turn = {
+    id: ++current,
+    sample:mode==="sample",
+    // Authorizations only apply to a proposal visible when this utterance began.
+    proposal: mode === 'audio' ? voiceProposal : window.makeover?.proposal() ?? null,
+    spans: [],
+    received: 0,
+    next: 0,
+    ready: new Map(),
+    scheduled: [],
+    nodes: new Set(),
+    ended: false,
+    start: null,
+    until: 0,
+    rxSamples: 0,
+    seconds: 0,
+    text: '',
+    shown: 0,
+    underruns: 0,
+  };
+  state('waiting');
+  const obj = { type: mode, turn: current, role: role[0] };
+  if (mode === 'text') obj.text = data;
+  if (mode === 'audio') obj.pcm = data;
+  Object.assign(obj,window.studio.context(mode));
+  if (turn.proposal) {
+    const {kind,code,generated,backend}=turn.proposal;
+    obj.proposal={kind,code,generated,backend};
+  }
+  if (call && mic) clearUtterance();
+  socket.send(JSON.stringify(obj));
+}
+function connect() {
+  const ws = new WebSocket((location.protocol==='https:'?'wss://':'ws://') + location.host + '/live');
+  socket = ws;
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = (e) => {
+    if (socket !== ws) return;
+    if (e.data instanceof ArrayBuffer) {
+      receivePacket(e.data);
+      return;
+    }
+    const m = JSON.parse(e.data);
+    if (m.type === 'ready') {
+      online = true;
+      totals(m.totals);
+      if (loaded) { state('idle'); window.gallery?.review(); }
+      return;
+    }
+    if (m.type === 'usage') {
+      if (turn && turn.id === m.turn) turn.duration = m.duration;
+      if (m.usd == null) incomplete++;
+      else spent += m.usd;
+      $('lastCost').textContent = m.usd == null ? 'Unconfirmed' : money(m.usd);
+      totals(m.totals);
+      return;
+    }
+    if (m.type === 'notice') {
+      logMessage('', m.text, 'note');
+      alertUser(m.text);
+      return;
+    }
+    if (m.type === 'reset' || m.type === 'stopped') {
+      if (phase !== 'stopping' || (m.type === 'stopped' && m.turn !== current)) return;
+      if (m.type === 'reset') {
+        $('history')
+          .querySelectorAll('.msg')
+          .forEach((n) => n.remove());
+        $('empty').hidden = false;
+        messageCount = 0;
+        $('count').textContent = '';
+        answer = null;
+        $('text').value = '';
+        alertUser();
+      }
+      totals(m.totals);
+      state('idle');
+      const action = nextAction;
+      nextAction = null;
+      if (action) action();
+      else if (call) rearm();
+      return;
+    }
+    if (['saved','photo','look'].includes(m.type)) {window.studio.message(m);return;}
+    if (!turn || m.turn !== turn.id) return;
+    if (m.type === 'control') {
+      answer.textContent = m.note;
+      window.makeover.control(m, turn.proposal);
+      return;
+    }
+    if (m.type === 'transcript') turn.text = m.text;
+    if (m.type === 'error') {
+      window.makeover?.clearQueue();
+      releaseMic();
+      clearPlayback();
+      answer.textContent = 'Reply interrupted';
+      alertUser(m.text);
+      state('idle');
+      return;
+    }
+    if (m.type === 'end') {
+      turn.ended = true;
+      schedule(turn);
+    }
+  };
+  ws.onclose = () => {
+    if (socket !== ws) return;
+    window.makeover?.clearQueue();
+    window.makeover?.clear?.();
+    const wasOnline = online;
+    online = false;
+    nextAction = null;
+    releaseMic();
+    clearPlayback();
+    state('offline');
+    if (wasOnline) {
+      if (answer?.textContent === '…') answer.textContent = 'Interrupted';
+      logMessage('', 'Connection ended. Your next message starts a fresh conversation.', 'note');
+    }
+    if (!leaving) setTimeout(connect, 2000);
+  };
+}
+function releaseMic() {
+  micEpoch++;
+  call = barging = false;
+  clearUtterance();
+  stage.dataset.listening = 'false';
+  if (mic) {
+    for (const tr of mic.getTracks()) tr.stop();
+    mic = null;
+  }
+  if (recorder) {
+    try { volume.disconnect(recorder); } catch {}
+    recorder.port.onmessage = null;
+    recorder.disconnect();
+    recorder = null;
+  }
+  if (source) {
+    source.disconnect();
+    source = null;
+  }
+  stage.style.setProperty('--level', 0);
+}
+function clearUtterance() {
+  pieces = [];
+  heard = false;
+  quiet = onset = 0;
+  voiceProposal = null;
+}
+function listen() {
+  if (!mic || !online) return;
+  clearUtterance();
+  noise = .002;
+  if (!call) voiceProposal = window.makeover?.proposal() ?? null;
+  state('listening');
+}
+function rearm() {
+  // Stay live across the last frame. Do not discard an onset at the boundary.
+  if (call && mic && phase === 'idle') state('listening');
+}
+function resumeAfterStop() {
+  barging = false;
+  if (!call || !mic) return;
+  state('listening');
+  if (quiet >= 36) sendWhenQuiet();
+}
+function sendWhenQuiet() {
+  // Preserve 160 ms of the natural tail. A delayed stop acknowledgment may
+  // arrive after the person has already finished their next utterance.
+  pieces.splice(-(quiet - 8));
+  submitAudio();
+}
+function receiveMic({data}) {
+  if (!mic || !mic.getAudioTracks()[0].enabled) return;
+  const replying = call && turn && (phase === 'speaking' || phase === 'waiting');
+  if (phase !== 'listening' && !replying && !barging) return;
+  const {pcm, rms, voiced, echo} = data;
+  stage.style.setProperty('--level', echo ? 0 : Math.min(1, rms * 18));
+  if (call && echo) pcm.fill(0);
+  pieces.push(pcm);
+  if (call) {
+    const floor = Math.max(replying && !muted ? .011 : .007, noise * 3.1);
+    if (!heard) {
+      const speech = voiced && !echo && rms > floor;
+      if (!echo && !voiced) noise = Math.min(.014, .975 * noise + .025 * Math.min(.03,rms));
+      if (speech && !onset) voiceProposal = window.makeover?.proposal() ?? null;
+      onset = speech ? onset + 1 : Math.max(0, onset - 1);
+      // Keep a 400 ms ring so the consonant before the voiced onset survives.
+      if (pieces.length > 20) pieces.shift();
+      if (onset >= (replying && !muted ? 4 : 3)) {
+        heard = true;
+        if (replying) {
+          // Stop locally now, keep recording while the server cancels and
+          // trims the old response. Only the matching ack unlocks a new turn.
+          barging = true;
+          interrupt(resumeAfterStop);
+        }
+      }
+    }
+    if (heard) quiet = !echo && rms > Math.max(.004, noise * 2.2) ? 0 : quiet + 1;
+    if (quiet >= 36 && !barging) {
+      sendWhenQuiet();
+      return;
+    }
+  }
+  if (pieces.length * 1280 >= 16 * 1024 * 1024 - 8192) {
+    if (call && !barging) submitAudio();
+    else {
+      mic.getAudioTracks()[0].enabled = false;
+      recorder.port.onmessage = null;
+      alertUser('This message has reached the recording limit. Send it or cancel.');
+    }
+  }
+}
+async function beginMic(handsFree) {
+  if (!online || !loaded || phase !== 'idle') return;
+  alertUser();
+  const seq = ++micEpoch;
+  call = handsFree;
+  state('permission');
+  try {
+    await ensureAudio();
+    if (!worklet) worklet = ac.audioWorklet.addModule('input.js');
+    await worklet;
+    if (seq !== micEpoch) return;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: false,
+      audio: {
+        channelCount: 1,
+        autoGainControl: true,
+        noiseSuppression: true,
+        echoCancellation: true,
+      },
+    });
+    if (seq !== micEpoch) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    mic = stream;
+    mic.getAudioTracks()[0].onended = () => {
+      if (seq !== micEpoch) return;
+      releaseMic();
+      state(turn || phase === 'stopping' ? phase : 'idle');
+      alertUser('Microphone disconnected. You can still type.');
+    };
+    source = ac.createMediaStreamSource(mic);
+    recorder = new AudioWorkletNode(ac, 'mic-capture', {
+      numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [1],
+    });
+    recorder.port.onmessage = receiveMic;
+    source.connect(recorder, 0, 0);
+    volume.connect(recorder, 0, 1);
+    recorder.connect(ac.destination);
+    listen();
+    if (call && mic.getAudioTracks()[0].getSettings?.().echoCancellation === false)
+      alertUser('Browser echo cancellation is off. Headphones improve interruption detection.');
+  } catch (e) {
+    if (seq !== micEpoch) return;
+    releaseMic();
+    state('idle');
+    alertUser(
+      e.name === 'NotAllowedError'
+        ? 'Microphone access is off. Allow it for this page in Chrome, or type a message.'
+        : 'No microphone is available. You can still type a message.',
+    );
+  }
+}
+function submitAudio() {
+  if (!mic || phase !== 'listening') return;
+  if (pieces.length < 8 || (call && !heard)) {
+    alertUser('Say a few words first, or cancel the recording.');
+    return;
+  }
+  const audio = new Int16Array(pieces.length * 480);
+  pieces.forEach((p, i) => audio.set(p, i * 480));
+  pieces = [];
+  const raw = new Uint8Array(audio.buffer);
+  let encoded = '';
+  for (let i = 0; i < raw.length; i += 24576)
+    encoded += btoa(String.fromCharCode(...raw.subarray(i, i + 24576)));
+  send('audio', encoded);
+  if (!call) releaseMic();
+}
+function endMic() {
+  nextAction = null;
+  releaseMic();
+  alertUser();
+  if (turn) interrupt();
+  else if (phase !== 'stopping') state('idle');
+}
+$('talk').onclick = () => {
+  if (turn) interrupt();
+  else if (phase === 'listening') submitAudio();
+  else if (call) {
+    listen();
+  } else beginMic(false);
+};
+$('call').onclick = () => {
+  if (call || phase === 'listening') {
+    endMic();
+    return;
+  }
+  if (turn) interrupt(() => beginMic(true));
+  else beginMic(true);
+};
+$('preview').onclick=async()=>{
+  if(phase!=='idle'||call||!online)return;
+  try{ await ensureAudio(); }catch { alertUser('Audio output is unavailable.');return; }
+  if(phase==='idle'&&!call)send('sample',null);
+};
+$('text').oninput = refreshInput;
+$('ask').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text || $('send').disabled) return;
+  try {
+    await ensureAudio();
+  } catch {
+    alertUser('Audio output is unavailable. Check your browser audio settings.');
+    return;
+  }
+  if (!online || !['idle', 'speaking', 'waiting'].includes(phase)) return;
+  $('text').value = '';
+  if (turn) interrupt(() => send('text', text));
+  else send('text', text);
+};
+$('reset').onclick = () => {
+  releaseMic();
+  interrupt(null, true);
+};
+$('sound').onclick = () => {
+  muted = !muted;
+  if (volume) volume.gain.value = muted ? 0 : 1;
+  $('waves').setAttribute('d', muted ? 'M16 9l6 6m0-6-6 6' : waveIcon);
+  $('sound').title = muted ? 'Unmute reply' : 'Mute reply';
+  $('sound').setAttribute('aria-label', $('sound').title);
+};
+$('wide').hidden = !document.fullscreenEnabled;
+$('wide').onclick = () =>
+  document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen();
+$('cc').onclick = () => {
+  captions = !captions;
+  $('cc').setAttribute('aria-pressed', captions);
+  if (!captions) subtitle('');
+};
+document.addEventListener('click', (e) => {
+  document.querySelectorAll('details[open]').forEach((d) => {
+    if (d.id !== 'tailor' && !d.contains(e.target)) d.open = false;
+  });
+});
+document.addEventListener('keydown', (e) => {
+  if(e.target.closest('input,textarea,select,dialog'))return;
+  if (e.key === 'Escape') {
+    if (document.querySelector('details[open]'))
+      document.querySelectorAll('details').forEach((d) => (d.open = false));
+    else if (call || phase === 'listening' || phase === 'permission') endMic();
+    else if (turn) interrupt();
+  }
+  if (e.target.tagName === 'INPUT' || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+  if (/^[1-4]$/.test(e.key)) choose(+e.key - 1);
+});
+let leaving = false;
+window.addEventListener('pagehide', () => {
+  leaving = true;
+  releaseMic();
+  clearPlayback();
+  socket?.close();
+});
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) location.reload();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && loaded) window.gallery?.review();
+  if (document.hidden && (call || mic || phase === 'permission')) {
+    endMic();
+    alertUser('The microphone was turned off when you left this tab.');
+  }
+});
+state('connecting');
+connect();
+load().catch(() => alertUser('The avatar assets did not finish loading. Reload this page.'));

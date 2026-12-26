@@ -1,0 +1,9 @@
+{
+  "port": 8766,
+  "credentials_file": "",
+  "worker_url": "",
+  "codex_executable": "",
+  "codex_catalog": "",
+  "weather_zip": "",
+  "template_sha256": ""
+}

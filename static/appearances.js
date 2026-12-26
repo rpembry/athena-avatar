@@ -1,0 +1,376 @@
+/* Conversation and menu share one proposal. Only a fresh answer for the exact
+   displayed proposal can submit it. Never restore a paid approval from disk. */
+window.makeover=(()=>{
+  'use strict';
+  const original={id:'avatar',character:'avatar',status:'ready',name:'Avatar · Original',rest:'/back.jpg'};
+  let faces=[],active='avatar',proposal=null,queued='',last=null,posting=false,expiry=0,portraitEpoch=0;
+  const pending=p=>['preparing','waiting','fitting'].includes(p.status);
+  const ready=()=>[original,...faces.filter(f=>f.status==='ready'&&f.character==='avatar')];
+  const lookup=id=>ready().find(f=>f.id===id);
+  const dismissed=new Set();
+  let revision=0;
+  const types={outfit:'outfit',appearance:'appearance',scene:'scene'};
+  function status(text,record=false){
+    $('designNote').textContent=text;$('designNote').hidden=!text;
+    $('designResult').textContent=text;
+    if(text&&record)logMessage('Studio',text,'note');
+  }
+  function run(fn){
+    return Promise.resolve().then(fn).catch(e=>{
+      status(e instanceof TypeError?'Connection lost. Check Photos and usage before retrying.':e.message,true);
+    });
+  }
+  function clear(){
+    ++portraitEpoch; ++revision;
+    clearTimeout(expiry);proposal=null;
+    $('proposal').hidden=true;$('proposalImage').removeAttribute('src');$('rights').checked=false;
+  }
+  let engines=[],chosen='';
+  const engine=id=>engines.find(entry=>entry.id===id);
+  const enabled=e=>e&&(e.available||e.id==='worker');
+  const freshCode=()=>20+crypto.getRandomValues(new Uint8Array(1))[0]%80;
+  function populate(node,id){
+    node.replaceChildren(...engines.map(e=>{
+      const label=e.label+(e.available?'':e.id==='worker'?' · offline, queue only':e.configured===false?' · not configured':' · unavailable');
+      const o=new Option(label,e.id);o.disabled=!enabled(e);return o;
+    }));
+    node.value=id;
+  }
+  function backends(items,defaultId){
+    if(!items.length)return;
+    const prior=engine(proposal?.backend);
+    engines=items;
+    if(!chosen){
+      try{chosen=localStorage.getItem('avatar.compute')||''}catch{}
+      if(!engine(chosen)||chosen==='modal')chosen=defaultId;
+    }
+    populate($('compute'),chosen);
+    $('computeNote').textContent=(engine(chosen)?.message||'Unavailable')+' Live speech playback stays on this device.';
+    if(proposal?.kind==='fit'){
+      const e=engine(proposal.backend);
+      if(!e||e.available!==prior?.available||e.budget_usd!==prior?.budget_usd){
+        clear();status('Compute availability changed. Review the portrait again.');
+      }
+    }
+  }
+  function selectBackend(id){
+    if(!enabled(engine(id)))throw Error(engine(id)?.message||'Compute unavailable. No change made.');
+    chosen=id;
+    if(id!=='modal')try{localStorage.setItem('avatar.compute',id)}catch{}
+    $('compute').value=id;
+    $('computeNote').textContent=engine(id).message+' Live speech playback stays on this device.';
+    if(proposal?.kind==='fit')show({...proposal,backend:id,loaded:false,label:$('portraitName').value});
+  }
+  function show(item){
+    clear();
+    const fit=item.kind==='fit',p=item.photo;
+    const compute=engine(item.backend);
+    $('fitComputeLabel').hidden=!fit;
+    proposal=item;
+    $('proposalTitle').textContent=fit?'Preview appearance':'New '+item.type+' · Review';
+    $('proposalDescription').textContent=fit?'':item.description;
+    $('terms').textContent=fit?'':'One paid OpenAI image · 1536 × 864 · medium quality. Sends this description'+(item.type==='outfit'?' and the original fictional template':'')+'. No advance estimate. Cost is tracked from reported usage. Saved to Photos.';
+    $('rightsLine').hidden=!fit||item.generated;
+    $('portraitLabel').hidden=$('proposalImage').hidden=!fit;
+    $('editDraft').hidden=fit;
+    $('approve').disabled=fit;
+    $('approve').textContent=fit?'Approve & prepare':'Approve paid image';
+    $('phrase').textContent=fit?'':'Say or type “Please approve the paid image '+item.code+'”';
+    $('proposal').hidden=false;
+    if(fit){
+      populate($('fitCompute'),item.backend);
+      const paid=item.backend==='modal';
+      if(paid)item.code=freshCode();
+      $('proposalTitle').textContent=item.character==='guest'?'Preview guest':'Preview appearance';
+      $('terms').textContent=(compute?.message||'Compute unavailable.')+' '+(paid?
+        'Send derived, identifiable facial data to Modal for one paid GPU job. Reserve $'+compute?.budget_usd+' from the configured budget. This estimate is separate from model API charges. Cancelling may still incur costs.':
+        'Expression rendering can take several minutes. Your current face stays active.');
+      $('approve').textContent=paid?'Approve paid Modal fit':'Approve & prepare';
+      $('phrase').textContent=enabled(compute)?'Say or type “'+(item.generated?'Please approve ':'I have permission, approve ')+(paid?'paid Modal fitting '+item.code:compute.label+' fitting')+'”':'Select an available backend.';
+      $('portraitName').value=item.retry?.name||item.label||p.name.replace(/^Avatar appearance · /i,'').slice(0,48);
+      $('portraitName').readOnly=!!item.retry;
+      $('proposalImage').src=p.url;
+      $('proposalImage').decode().then(()=>{
+        if(proposal===item){item.loaded=!!enabled(compute);$('approve').disabled=!item.loaded||(!item.generated&&!$('rights').checked)}
+      }).catch(()=>{if(proposal===item){clear();status('Could not display the original. Reopen it in Photos.')}});
+    }
+    expiry=setTimeout(()=>{
+      if(item===proposal){clear();status('This approval expired. Reopen the photo or review the design again.')}
+    },5*60*1000);
+    $('proposal').scrollIntoView({block:'nearest',behavior:'smooth'});
+  }
+  function draft(type,description){
+    description=description.trim();
+    if(!Object.hasOwn(types,type)||posting||!description)return false;
+    $('designKind').value=type;$('designKind').onchange();$('designText').value=description;
+    last={type,description};
+    let code;
+    do {code=20+crypto.getRandomValues(new Uint8Array(1))[0]%80} while(code===proposal?.code);
+    status('');show({kind:'design',code,type,description});
+    logMessage('Studio',description+' · Paid image pending approval.','note');
+    return true;
+  }
+  function edit(type,description=''){
+    clear();panel('ward');
+    $('designKind').value=type;$('designKind').onchange();$('designText').value=description;
+    $('tailor').open=true;$('tailor').scrollIntoView({block:'nearest'});$('designText').focus();
+  }
+  async function preview(photo,retry=null,character='avatar'){
+    if(!photo||!['photo','portrait'].includes(photo.type))throw Error('Choose a portrait or photo in Photos first.');
+    if(posting)return;
+    const existing=faces.find(f=>f.photo_id===photo.id && (character==='avatar'?f.character==='avatar':f.character===f.id));
+    if(existing?.status==='ready'){clear();status('Already prepared. Choose '+existing.name+' in Appearance.');return}
+    if(existing&&pending(existing)){status('Already being prepared.');return}
+    clear();
+    const serial=++portraitEpoch;
+    let generated=false;
+    try{generated=(await gallery.request('/portrait-origin/'+photo.id)).generated===true}catch{}
+    if(serial!==portraitEpoch)return;
+    const prior=retry||existing;
+    show({kind:'fit',character,backend:prior?.backend||chosen,photo,generated,retry:prior,loaded:false});
+  }
+  async function generate(item){
+    status('Creating one '+item.type+'… You can keep talking.',true);
+    const result=await gallery.request('/design',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({kind:item.type,description:item.description,confirm:true})});
+    const p=result.photo;
+    if(item.revision!==revision){
+      // The old request may have been billed. Preserve its receipt and asset,
+      // but never select it, touch the current proposal, or notify a provider.
+      gallery.photoUpdated(p);
+      logMessage('Studio','Earlier design saved to Photos only · '+(result.usd==null?'cost unconfirmed':'est. $'+result.usd.toFixed(4)),'note');
+      return;
+    }
+    gallery.openPhoto(p);
+    const where={appearance:'Photos',outfit:'Wardrobe and Photos',scene:'Scene and Photos'}[item.type];
+    status('Saved to '+where+' · '+(result.usd==null?'Cost unconfirmed':'est. $'+result.usd.toFixed(4)),true);
+    if(item.type==='appearance')return p;
+    studio.uploaded(p,'ready');
+    try{await studio.usePhoto(p)}catch{studio.notice('Saved to '+where+'. Choose it again to apply.')}
+  }
+  async function fit(item,name){
+    const photo=item.photo;
+    const options={method:'POST',headers:{'X-Avatar-Consent':'yes'}};
+    let path;
+    if(resolveBackend(item).id==='modal'){
+      options.headers['X-Modal-Consent']='yes';
+      options.headers['X-Modal-Budget-USD']=resolveBackend(item).budget_usd;
+    }
+    if(item.retry)path='/profiles/'+item.retry.id+'/retry?backend='+encodeURIComponent(item.backend);
+    else{
+      const response=await fetch(photo.url);
+      if(!response.ok)throw Error('The original is unavailable. Reopen the portrait in Photos.');
+      options.body=await response.blob();
+      path='/profiles?'+new URLSearchParams({name,character:item.character,photo_id:photo.id,backend:item.backend});
+    }
+    const f=await gallery.request(path,options);
+    dismissed.delete(f.id);
+    status('');
+    logMessage('Studio',f.name+' · '+f.message,'note');
+    await gallery.refreshFaces();
+  }
+  function resolveBackend(item){
+    const selected=engine(item.backend);
+    if(!enabled(selected))throw Error('The selected backend is unavailable.');
+    return selected;
+  }
+  async function submit(item,spoken=false){
+    if(!item||posting||proposal!==item)throw Error('That approval is no longer current. Review the latest proposal.');
+    const name=$('portraitName').value.trim();
+    if(item.kind==='fit'){
+      if(!name)throw Error('Give this look a name.');
+      const e=resolveBackend(item);
+      if(e.id==='modal'&&!spoken&&!confirm('Send facial data to Modal and reserve $'+e.budget_usd+' for one GPU job? Costs can continue after cancellation.'))return;
+      if(!item.loaded||(!spoken&&!item.generated&&!$('rights').checked))throw Error('Review the portrait and confirm permission first.');
+    }
+    clear();item.revision=revision;posting=true;$('designGo').disabled=true;$('uploadLook').disabled=true;
+    let portrait;
+    try {
+      if(item.kind==='design')portrait=await generate(item);
+      else await fit(item,name);
+    }catch(e){
+      if(item.revision!==revision){logMessage('Studio','Earlier request ended. Check Photos and costs before retrying.','note');return}
+      if(item.kind==='fit')show({...item,loaded:false});
+      if(item.kind==='design')throw Error((e instanceof TypeError?'Connection interrupted.':e.message)+' Check Photos and usage before another paid request.');
+      throw e;
+    }finally{posting=false;$('designGo').disabled=false;$('uploadLook').disabled=false}
+    if(portrait&&item.revision===revision)await preview(portrait);
+  }
+  function queue(id){
+    if(!lookup(id))return false;
+    queued=id;
+    if(!turn)afterTurn();
+    return true;
+  }
+  function afterTurn(){
+    if(!queued)return;
+    const f=lookup(queued);queued='';
+    if(f)run(()=>gallery.activate(f));
+  }
+  function localDraft(text){
+    clear(); last=null;$('designText').value='';$('tailor').open=false;
+    studio.cancelChanges();
+    const normalized=s=>' '+s.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' ';
+    const query=normalized(text);
+    const presets=[
+      ['everyday','knit sweater','sweater'],['strategist','blazer'],
+      ['astronaut','flight suit','space suit','spacesuit','pilot'],['cartographer','cloak']
+    ];
+    const choices=presets.map((aliases,index)=>({index,name:looks[index][1]+' · '+looks[index][2],aliases}));
+    for(const photo of gallery.looksForStudio().filter(p=>p.type==='outfit')){
+      const title=photo.name.replace(/^Avatar outfit · /i,'');
+      choices.push({photo,name:title,aliases:[title]});
+    }
+    const matches=choices.map(o=>({...o,score:Math.max(...o.aliases.map(a=>query.includes(normalized(a))?a.length:0))}))
+      .filter(o=>o.score).sort((a,b)=>b.score-a.score);
+    const choice=matches.length&&matches[0].score!==matches[1]?.score?matches[0]:null;
+    proposal={kind:'local',choice};
+    $('proposal').hidden=false;
+    $('proposalTitle').textContent='Local outfit · Review';
+    $('proposalDescription').textContent=choice?.name||'Name one saved outfit or choose Everyday, Strategist, Astronaut or Cartographer.';
+    $('terms').textContent='Saved clothing only. No cloud request or image charge. Numeric seeds are unavailable.';
+    $('fitComputeLabel').hidden=$('proposalImage').hidden=$('portraitLabel').hidden=$('rightsLine').hidden=$('editDraft').hidden=true;
+    $('approve').disabled=!choice;
+    $('approve').textContent='Approve local outfit';
+    $('phrase').textContent=choice?'Say or type “Approve local outfit”':'Say the outfit name or “Cancel draft”.';
+    status('');$('proposal').scrollIntoView({block:'nearest'});
+    expiry=setTimeout(()=>{clear();status('Local review expired.')},5*60*1000);
+  }
+  async function applyLocal(item){
+    if(item!==proposal||!item?.choice)throw Error('Review a local outfit first.');
+    const choice=item.choice;clear();
+    if(choice.photo)await studio.usePhoto(choice.photo);
+    else choose(choice.index);
+    status('Using '+choice.name+' · local only',true);
+  }
+  function control(m,snapshot){
+    run(async()=>{
+      if(['generate','fit','discard','local_apply'].includes(m.action)&&(!snapshot||proposal!==snapshot))
+        throw Error('The proposal changed. Please review the latest version.');
+      switch(m.action){
+        case 'local_draft':localDraft(m.description);break;
+        case 'local_apply':await applyLocal(snapshot);break;
+        case 'compute':selectBackend(m.backend);status(engine(m.backend).label+' selected for expression rendering.');break;
+        case 'draft':if(!draft(m.kind,m.description))status('Finish the current design first.');break;
+        case 'generate':case 'fit':await submit(snapshot,true);break;
+        case 'discard':clear();status(m.note);break;
+        case 'preview':await preview(gallery.current());break;
+        case 'original':queue('avatar');break;
+        case 'latest':{
+          const newest=faces.find(f=>f.character==='avatar'&&!['cancelled','error'].includes(f.status));
+          if(!newest||!queue(newest.id))status('The latest appearance is not ready yet.');break;
+        }
+        case 'stopFit':{
+          const job=faces.find(pending);
+          if(job)await cancel(job);else status('No active fitting job.');break;
+        }
+        case 'variation':
+          if(last&&!posting)draft(last.type,last.description);
+          else status('Describe a new outfit, scene or appearance first.');
+          break;
+        default:status(m.note);
+      }
+    });
+  }
+  async function cancel(f){
+    await gallery.request('/profiles/'+f.id+'/cancel',{method:'POST'});
+    await gallery.refreshFaces();
+    status('Cancelled '+f.name+'. Any late result will be discarded.',true);
+  }
+  function button(text,fn,primary=false){
+    const b=document.createElement('button');b.type='button';b.textContent=text;
+    if(primary)b.className='primary';
+    b.onclick=()=>{b.disabled=true;run(fn).finally(()=>b.disabled=false)};
+    return b;
+  }
+  function card(f,offline){
+    const card=document.createElement('article');card.className='projectCard';
+    const info=document.createElement('div');info.className='jobInfo';
+    const title=document.createElement('h2'),note=document.createElement('p');
+    title.textContent=f.name+' · '+(pending(f)?f.progress+'%':f.status);
+    note.textContent=offline?'Checking connection…':(engine(f.backend)?.label||'Worker')+' · '+f.message;
+    info.append(title,note);
+    const actions=document.createElement('div');actions.className='actions';
+    if(pending(f)){
+      const progress=document.createElement('progress');progress.max=100;progress.value=f.progress;
+      progress.setAttribute('aria-label','Expression preparation');info.append(progress);
+      actions.append(button('Cancel fit',()=>cancel(f)));
+    }else{
+      if(f.status==='ready')actions.append(button('Use look',()=>gallery.activate(f),true));
+      else if(f.can_retry&&f.photo_id)actions.append(button('Review & retry',async()=>{
+        const photo=gallery.find(f.photo_id);
+        await preview(photo,f,f.character==='avatar'?'avatar':'guest');
+      },true));
+      actions.append(button('Dismiss',()=>{dismissed.add(f.id);card.remove()}));
+    }
+    if(f.status==='ready'||f.photo_id){
+      const img=document.createElement('img');img.alt='';img.src=f.rest||'/library/'+f.photo_id+'/image';card.append(img);
+    }
+    card.append(info,actions);return card;
+  }
+  let lastList='',lastJobs='',recentReady='';
+  function refresh(list,id,offline){
+    const completed=list.find(f=>f.status==='ready'&&faces.some(old=>old.id===f.id&&pending(old)));
+    if(completed){
+      recentReady=completed.id;
+      logMessage('Studio',completed.name+' is ready. Choose Use look or ask for the new look.','note');
+    }
+    faces=list;active=id;
+    const choices=ready(),key=JSON.stringify(choices.map(p=>[p.id,p.name]))+id;
+    if(key!==lastList){
+      const guest=list.find(p=>p.id===id&&p.character!=='avatar');
+      if(guest)choices.push(guest);
+      $('facePicker').replaceChildren(...choices.map(p=>new Option(p.name,p.id)));
+      $('facePicker').value=id;
+      $('portraitIcon').src=choices.find(p=>p.id===id)?.rest||original.rest;
+      lastList=key;
+    }
+    const jobs=faces.filter(f=>pending(f)||(!dismissed.has(f.id)&&(
+      (f.id===recentReady&&active!==f.id)||(f.status!=='ready'&&f.photo_id))));
+    const summary=JSON.stringify(jobs)+offline;
+    if(summary!==lastJobs){
+      $('jobs').replaceChildren(...jobs.map(f=>card(f,offline)));
+      lastJobs=summary;
+    }
+  }
+  function init(){
+    for(const id of ['compute','fitCompute'])$(id).onchange=()=>run(()=>selectBackend($(id).value));
+    $('newLook').onclick=()=>{
+      $('newLookPanel').hidden=!$('newLookPanel').hidden;
+      $('newLook').setAttribute('aria-expanded',String(!$('newLookPanel').hidden));
+    };
+    $('describeLook').onclick=()=>edit('appearance');
+    $('uploadLook').onclick=()=>$('lookFile').click();
+    $('lookFile').onchange=()=>run(async()=>{
+      const file=$('lookFile').files[0];$('lookFile').value='';
+      if(!file||posting)return;
+      if(file.size>12*1024**2)throw Error('Use a photo up to 12 MiB.');
+      clear();status('Saving the portrait privately…');
+      const p=await gallery.request('/library?'+new URLSearchParams({name:'Private portrait',type:'portrait'}),{method:'POST',body:file});
+      gallery.openPhoto(p);status('');logMessage('Studio','Portrait saved privately. Review it before preparing facial expressions.','note');await preview(p);
+    });
+    $('facePicker').onchange=()=>run(async()=>{
+      const f=lookup($('facePicker').value);$('facePicker').value=active;
+      if(f)await gallery.activate(f);
+    });
+    $('designKind').onchange=()=>{$('designText').placeholder={appearance:'An adult with short copper curls, hazel eyes and freckles…',scene:'A pine forest beside a mountain lake at sunrise…',outfit:'A midnight silk jacket with silver embroidery…'}[$('designKind').value]};
+    $('designGo').onclick=()=>{
+      const text=$('designText').value.trim();
+      if(!text){$('designText').focus();return}
+      draft($('designKind').value,text);
+    };
+    for(const id of ['designKind','designText'])$(id).addEventListener('input',()=>{if(proposal?.kind==='design')clear()});
+    $('editDraft').onclick=()=>edit(proposal.type,proposal.description);
+    $('discard').onclick=()=>{clear();status('Proposal dismissed.')};
+    $('rights').onchange=()=>{$('approve').disabled=!proposal?.loaded||!$('rights').checked};
+    $('approve').onclick=()=>{const current=proposal;run(()=>current?.kind==='local'?applyLocal(current):submit(current))};
+    $('reset').addEventListener('click',()=>{clear();last=null;queued='';status('')});
+  }
+  async function restore(){
+    let id;
+    try{id=localStorage.getItem('avatar.lastAppearance')}catch{}
+    const saved=lookup(id);
+    return saved&&id!=='avatar'&&gallery.activate(saved,true);
+  }
+  return {init,backends,clear,draft,preview,refresh,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
+})();

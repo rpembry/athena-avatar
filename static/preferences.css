@@ -1,0 +1,114 @@
+/* Shared shell for the two studio dialogs. Native modal focus and Escape handling. */
+body:has(.ap-dialog[open]) { overflow: hidden; }
+.ap-dialog {
+  --ap-gutter: clamp(16px, 4vw, 26px);
+  color-scheme: dark;
+  width: min(620px, calc(100vw - 24px));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid #414f47;
+  border-radius: 22px;
+  background: var(--card);
+  color: var(--fg);
+  box-shadow: 0 22px 90px #0008;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+.ap-dialog::backdrop { background: #030905b8; backdrop-filter: blur(5px); }
+.ap-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 42px);
+  max-height: calc(100dvh - 42px);
+}
+.ap-top, .ap-bottom, .ap-cost, #ap-files a {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.ap-top, .ap-bottom { padding: 13px var(--ap-gutter); }
+.ap-top { border-bottom: 1px solid var(--line); }
+.ap-top h2 { margin: 0; font-size: 28px; }
+.ap-dialog .ap-close {
+  font-size: 26px;
+  font-weight: 300;
+  line-height: 1;
+  color: var(--soft);
+  height: 40px;
+  width: 40px;
+  margin-right: -8px;
+  border-radius: 50%;
+}
+.ap-dialog .ap-close:hover { background: var(--line); color: var(--fg); }
+.ap-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #53625a transparent;
+  padding: 18px var(--ap-gutter);
+}
+.ap-dialog fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.ap-bottom { border-top: 1px solid var(--line); background: #171d19; }
+.ap-dialog .ap-save {
+  min-height: 42px;
+  padding: 0 20px;
+  color: #0d291b;
+  background: var(--mint);
+  border-radius: 30px;
+}
+.ap-dialog .ap-save:hover:not(:disabled) { background: #dcffea; }
+.ap-dialog p, #ap-files { color: var(--soft); font-size: 13px; line-height: 1.5; }
+.ap-dialog .ap-bottom p, .ap-dialog .ap-warning, #ap-availability { color: #ffda9d; }
+.ap-dialog .ap-bottom p { max-height: 6em; overflow: auto; overflow-wrap: anywhere; }
+.ap-dialog h3, .ap-label {
+  display: block;
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 630;
+  letter-spacing: -.2px;
+}
+.ap-section { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
+.ap-dialog textarea, .ap-dialog select {
+  display: block;
+  color: var(--fg);
+  font: inherit;
+  width: 100%;
+  min-width: 0;
+  background: #111713;
+  border: 1px solid #3e5047;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.ap-dialog textarea { resize: vertical; min-height: 4.5em; }
+.ap-dialog select { min-height: 40px; text-overflow: ellipsis; }
+.ap-dialog select:disabled { color: var(--soft); opacity: .76; }
+.ap-dialog :is(textarea, select, a):focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.ap-route {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.35fr;
+  gap: 8px;
+  margin: 9px 0;
+  align-items: center;
+}
+.ap-toggle { display: flex; align-items: center; gap: 10px; min-height: 36px; cursor: pointer; }
+.ap-toggle input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--mint); }
+.ap-toggle:has(input:disabled) { color: var(--soft); cursor: default; }
+.ap-dialog p + .ap-toggle { margin-top: 8px; }
+.ap-cost { padding-bottom: 6px; }
+.ap-cost span:last-child { font-variant-numeric: tabular-nums; color: var(--mint); text-align: right; }
+#ap-text { margin-top: 12px; font: 14px/1.6 ui-monospace, monospace; }
+#ap-files a { overflow-wrap: anywhere; text-decoration: none; padding: 10px 0; }
+#ap-files a + a { border-top: 1px solid var(--line); }
+#ap-files a:hover { text-decoration: underline; }
+#ap-files small { flex: none; }
+@media (max-width: 610px) {
+  .ap-dialog { border-radius: 16px; }
+  .ap-dialog form { max-height: calc(100dvh - 24px); }
+  .ap-top, .ap-bottom { padding-block: 10px; }
+  .ap-route { grid-template-columns: minmax(0, .95fr) minmax(0, 1.3fr); gap: 5px 8px; margin: 12px 0; }
+  .ap-route label { grid-column: 1 / -1; }
+  .ap-dialog textarea, .ap-dialog select, #ap-text { font-size: 16px; }
+  .ap-dialog select { padding-inline: 6px; }
+  .ap-dialog .ap-save { padding-inline: 14px; }
+  .ap-toggle { padding-block: 6px; min-height: 42px; }
+}
