@@ -47,3 +47,25 @@
  #avatarDialog .av-columns{grid-template-columns:minmax(0,1fr);gap:0}
  #avatarDialog .av-columns .ap-label{margin-top:6px}
 }
+#avatarDialog .av-new{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+#avatarDialog .av-new button{border-radius:12px;font:600 14px system-ui;padding-inline:4px}
+#avatarDialog .av-note{margin-top:12px}
+#avatarList .av-actions{flex:0 0 auto;display:flex;gap:5px}
+#avatarList [data-action="share"]{background:transparent;color:var(--soft)}
+#avatarList [data-action="use"]{background:var(--mint);color:#10291b}
+#avatarList [data-couple] img{border-radius:10px;width:61px}
+#avatarShareName{font-size:18px;overflow-wrap:anywhere}
+#avatarShare p{margin:0 0 12px}
+#avatarRecipient{display:block;width:100%;background:#111713;border:1px solid #3e5047;border-radius:10px;padding:10px;color:var(--fg);font:400 16px system-ui;margin-top:7px}
+#avatarRecipient:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+#avatarShare .ap-toggle{font-size:13px;padding:10px 0}
+#avatarDialog .ap-bottom{flex-wrap:wrap}
+#avatarDialog #avatarNotice:not(:empty){order:1;flex-basis:100%}
+@media(max-width:540px){
+  #avatarList{max-height:none}
+  #avatarList article{flex-wrap:wrap;gap:9px}
+  #avatarList .av-actions{flex-basis:100%}
+  #avatarList .av-actions button{flex:1}
+  #avatarList .av-actions:has(button:only-child){flex-basis:auto}
+  #avatarList [data-couple] img{width:48px}
+}

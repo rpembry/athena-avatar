@@ -1,4 +1,4 @@
-/* A transient, account-scoped scene. Consent and draft settings never enter browser storage. */
+/* Private scenes stay in this tab until saved. Never cache faces or consent in browser storage. */
 (() => {
   'use strict';
   if (demoMode) return;
@@ -17,67 +17,78 @@
   banner.id='fullSceneBar';banner.hidden=true;
   banner.innerHTML='<strong></strong><button type="button">Exit scene</button>';
   document.querySelector('.deck').prepend(banner);
-  const slotMarkup=[0,1].map(i=>`
-    <section class="fullSlot" id="fullSlot${i+1}" aria-label="Model ${i+1}">
-      <label>Avatar<select id="fullPersona${i+1}"></select></label>
+  const voices=preferences.voices.map(v=>new Option(v[0].toUpperCase()+v.slice(1),v).outerHTML).join('');
+  const speakers=[1,2].map(n=>`
+    <div class="fullPerson" id="fullPerson${n}">
+      <button type="button" id="fullTab${n}" aria-label="Adjust speaker ${n}">${n}</button>
+      <label>Name ${n}<input type="text" id="fullName${n}" maxlength="48" autocomplete="off" value="Model ${n}"></label>
+      <label>Voice ${n}<select id="fullVoice${n}">${voices}</select></label>
+    </div>`).join('');
+  const slotMarkup=[1,2].map(n=>`
+    <section class="fullSlot" id="fullSlot${n}" aria-label="Speaker ${n}">
       <div class="fullPair">
-        <label>Speaker name<input type="text" id="fullName${i+1}" maxlength="48" autocomplete="off" value="Model ${i+1}"></label>
-        <label>Ready face<select id="fullFace${i+1}"></select></label>
+        <label>Avatar ${n}<select id="fullPersona${n}"></select></label>
+        <label>Face ${n}<select id="fullFace${n}"></select></label>
       </div>
-      <div class="fullRow">
-        <button type="button" id="fullCrop${i+1}">Prepare face</button>
-        <button type="button" id="fullVoice${i+1}" title="Change voices in Settings"></button>
-      </div>
-      <label>Outfit overlay<select id="fullFit${i+1}"></select></label>
-      <div class="fullRow">
-        <label class="fullTint">Fabric tint<input type="color" value="#446681" id="fullTint${i+1}"></label>
-        <button type="button" id="fullNatural${i+1}">Original color</button>
-      </div>
+      <p id="fullTip${n}" class="fullHint"></p>
+      <button type="button" id="fullCrop${n}">Prepare face ${n} from photo</button>
+      <details class="fullMore">
+        <summary>Outfit and color</summary>
+        <label>Outfit overlay<select id="fullFit${n}"></select></label>
+        <div class="fullRow">
+          <label class="fullTint">Fabric tint<input type="color" value="#446681" id="fullTint${n}"></label>
+          <button type="button" id="fullNatural${n}">Original color</button>
+        </div>
+        <p class="fullHint">Use a single-person photo in the same pose. Close-ups preview tops only. Fit is approximate.</p>
+      </details>
     </section>`).join('');
   root.innerHTML=`
-    <div class="fullRow fullHeading"><h2>Full body</h2><button type="button" id="fullExit">Exit</button></div>
-    <p>Use a full-length photo of one or two adults facing the camera. The bodies stay still while the faces speak.</p>
+    <div class="fullRow fullHeading"><h2 id="fullTitle">Full body</h2><button type="button" id="fullExit">Exit</button></div>
     <fieldset id="fullInputs">
+      <label id="coupleLabel" hidden>Couple name<input type="text" id="coupleName" maxlength="80" autocomplete="off" placeholder="Name this couple"></label>
       <div class="fullRow">
         <label>Private photo<select id="fullPhoto"></select></label>
         <button type="button" id="fullUpload">Upload</button>
         <input type="file" hidden id="fullFile" accept="image/png,image/jpeg,image/webp">
       </div>
-      <p class="fullHint">Uploads go to your private Photos without automatic analysis.</p>
+      <p id="fullIntro">Choose or upload a photo with one or two clear faces. The faces move while the bodies stay still.</p>
       <div id="fullSetup" hidden>
-        <div class="fullRow">
-          <label>People<select id="fullCount"><option value="1">One</option><option value="2">Two</option></select></label>
-          <button type="button" id="fullDetect">Find faces</button>
-        </div>
+        <label id="fullPeople">People<select id="fullCount"><option value="1">One</option><option value="2">Two</option></select></label>
         <label class="fullCheck"><input type="checkbox" id="fullRights">I have permission from every person shown to use and animate this photo. All are fully clothed adults and none are public figures.</label>
-        <div class="fullTabs">
-          <button type="button" id="fullTab1">Model 1</button>
-          <button type="button" id="fullTab2" hidden>Model 2</button>
-        </div>
         <div id="fullMap">
           <img id="fullImage" alt="Place the numbered boxes tightly around the faces" draggable="false">
           <button type="button" id="fullBox1" aria-label="Place face 1"><span>1</span></button>
           <button type="button" id="fullBox2" aria-label="Place face 2"><span>2</span></button>
         </div>
-        <p class="fullHint">Drag a box or tap a face. Use arrow keys for fine adjustments.</p>
-        <div class="fullPair fullSizes">
-          <label>Width<input type="range" min=".02" max=".65" step=".001" id="fullWidth"></label>
-          <label>Height<input type="range" min=".02" max=".65" step=".001" id="fullHeight"></label>
+        <div class="fullRow fullPlacement">
+          <details class="fullMore">
+            <summary>Adjust face size</summary>
+            <p class="fullHint">Drag a box, tap a face or use arrow keys to move the selected box.</p>
+            <div class="fullPair fullSizes">
+              <label>Width<input type="range" min=".02" max=".65" step=".001" id="fullWidth"></label>
+              <label>Height<input type="range" min=".02" max=".65" step=".001" id="fullHeight"></label>
+            </div>
+          </details>
+          <button type="button" id="fullDetect">Find faces</button>
         </div>
+        ${speakers}
+        <p class="fullHint" id="fullPersonHint">Tap a number to choose that person’s face and outfit.</p>
         ${slotMarkup}
-        <p class="fullHint">For a full outfit, use a single-person, full-length reference in the same pose. Close-ups preview the top only. Fit is approximate.</p>
         <div class="fullPair fullActions">
           <button type="button" id="fullPreview">Preview scene</button>
           <button type="button" id="fullActivate">Use scene</button>
         </div>
+        <button type="button" id="coupleSave" hidden>Save couple</button>
       </div>
     </fieldset>
-    <p id="fullStatus" role="status" aria-live="polite"></p>`;
+    <p id="fullStatus" role="status" aria-live="polite"></p>
+    <button type="button" id="fullCollection">My avatars</button>`;
   const count=()=>Number($('fullCount').value);
   const number=i=>i+1;
   const field=(key,i)=>$('full'+key+number(i));
   const slots=[0,1];
-  const boxes=[],tints=['',''];
+  const boxes=[],tints=['',''],customVoices=['',''];
+  let pairMode=false,saved=null,stale=false,saving=false,dirty=false;
   let source=null, index=0, active=null, preview=false, displayed=[], rendering=false, busy=false, epoch=0, detected=false;
   const permitted=()=>source&&$('fullRights').checked;
   const guarded=(fn)=>async()=>{
@@ -109,10 +120,13 @@
       field('Name',i).value='Model '+number(i);
       field('Face',i).value='';
     }
-    const voice=row?.voice||preferences.settings['voice'+number(i)]||['cedar','marin'][i];
-    field('Voice',i).disabled=!!row;
-    field('Voice',i).title=row?'Uses this avatar’s saved voice':'Change voices in Settings';
-    field('Voice',i).textContent=voice[0].toUpperCase()+voice.slice(1)+(row?' · Saved voice':' voice ↗');
+    const voice=field('Voice',i);
+    voice.value=row?.voice||customVoices[i]||preferences.settings['voice'+number(i)]||['cedar','marin'][i];
+    voice.disabled=!!row;
+    voice.title=row?'Edit this voice in My avatars':'Voice for this scene';
+    field('Crop',i).hidden=!!row||!!field('Face',i).value;
+    field('Tip',i).textContent=row?'Edit this person’s name, face and voice in My avatars.':
+      field('Face',i).value?'':'For animation, choose a prepared face or prepare one from this photo.';
   }
   function refresh(){
     if(root.hidden)return;
@@ -126,9 +140,9 @@
       if(s.profile&&s.profile!=='avatar'&&!profiles.some(f=>f.id===s.profile)){revoke(s.profile);return}
       if(s.wardrobe&&!outfits.some(p=>p.id===s.wardrobe)){revoke(s.wardrobe);return}
     }
-    list($('fullPhoto'),[['','Choose a photo'],...photos.map(p=>[p.id,p.name+' · '+p.folder])]);
+    list($('fullPhoto'),[['','Choose a photo'],...photos.map(p=>[p.id,[p.name,p.folder].filter(Boolean).join(' · ')])]);
     for(const i of slots){
-      list(field('Face',i),[['','Static preview'],['avatar','Avatar'],...profiles.map(choice)]);
+      list(field('Face',i),[['','Photo only · still'],['avatar','Avatar'],...profiles.map(choice)]);
       list(field('Fit',i),[['','As photographed'],...outfits.map(choice)]);
       const old=field('Persona',i).value;
       list(field('Persona',i),[['','Custom speaker'],...avatarOptions().map(choice)]);
@@ -137,10 +151,19 @@
     check();
   }
   function check(){
+    const pair=count()===2;
+    $('fullTitle').textContent=saved?'Edit couple':pairMode?'New couple':'Full body';
+    $('fullIntro').hidden=!!source;
+    $('fullIntro').textContent=pairMode?'Choose a private photo with two clear faces. You can reuse prepared faces and set both voices here.':'Choose a private photo of one or two people. The faces move while the bodies stay still.';
+    $('fullPeople').hidden=pairMode;
+    $('coupleLabel').hidden=$('coupleSave').hidden=$('fullPersonHint').hidden=!pair;
+    $('coupleSave').textContent=saved?'Save changes':'Save couple';
+    $('coupleSave').disabled=stale||!permitted();
+    $('fullCollection').disabled=$('fullExit').disabled=saving;
     $('fullSetup').hidden=!source;
     $('fullDetect').disabled=!permitted();
     $('fullPreview').disabled=!permitted();
-    $('fullActivate').disabled=!permitted();
+    $('fullActivate').disabled=stale||!permitted();
     for(const i of slots) field('Crop',i).disabled=!permitted();
   }
   function boxDefault(i){
@@ -154,7 +177,7 @@
       el.hidden=i>=count();
       el.setAttribute('aria-pressed',String(i===index));
       if(b)Object.assign(el.style,{left:b.x*100+'%',top:b.y*100+'%',width:b.w*100+'%',height:b.h*100+'%'});
-      field('Tab',i).hidden=i>=count();
+      field('Person',i).hidden=i>=count();
       field('Tab',i).setAttribute('aria-pressed',String(i===index));
       field('Slot',i).hidden=i!==index;
       field('Natural',i).disabled=!tints[i];
@@ -163,6 +186,7 @@
     if(b){$('fullWidth').value=b.w;$('fullHeight').value=b.h}
   }
   function edit(){
+    dirty=true;
     if(active||preview) status('Changes are staged. Preview again or choose Use scene to apply.');
   }
   function move(cx,cy,w=boxes[index].w,h=boxes[index].h){
@@ -187,18 +211,20 @@
     rendering=false;
     if(turn||call||mic)endMic();
     speaker(null);active=null;preview=false;displayed=[];
+    window.personas?.voiceLabel();
     banner.hidden=true;banner.firstElementChild.textContent='';
     document.body.classList.remove('fullView','fullDraft');
     void fullframe.exit().catch(()=>alertUser('Reload the studio to restore the original view.'));
   }
-  function select(photo){
+  function select(photo,keepPeople=false){
     clearStage();
     source=photo||null;
     $('fullRights').checked=false;
     $('fullPhoto').value=source?.id||'';
-    $('fullCount').value='1';
-    detected=false;
-    for(const i of slots){
+    $('fullCount').value=pairMode?'2':'1';
+    detected=pairMode;
+    if(!keepPeople)for(const i of slots){
+      customVoices[i]='';
       field('Persona',i).value='';
       bindAvatar(i,true);
       field('Fit',i).value='';tints[i]='';
@@ -210,33 +236,44 @@
       $('fullImage').src=studioPath(source.url);
       defaults();
     }else $('fullImage').removeAttribute('src');
-    check();status(source?'Confirm permission, then find faces or place the boxes manually.':'');
+    check();status(source?'Confirm permission to find faces locally.':'');
+  }
+  function resetPair(){
+    saved=null;
+    pairMode=dirty=stale=false;
+    $('coupleName').value='';
+    for(const detail of root.querySelectorAll('details'))detail.open=false;
   }
   function open(photo,pair=false){
     if(!loaded||!window.fullframe){alertUser('Wait until the studio is ready.');return}
     if(busy){alertUser('Wait for the current photo to finish loading.');return false}
-    if(pair&&(!photo||!gallery.fullPhotos().some(p=>p.id===photo.id))){
+    const chosen=photo&&gallery.fullPhotos().find(p=>p.id===photo.id);
+    if(pair&&!chosen){
       alertUser('Choose an available private photo first.');return false;
     }
+    // Outside the couple editor a photo always starts its own draft.
+    if(chosen&&!root.hidden&&!leave())return false;
     root.hidden=false;panel('ward');refresh();
     if(pair){
-      select(photo);
+      resetPair();
+      select(chosen);
       $('fullCount').value='2';detected=true;defaults();check();
       status('Confirm permission for both people. Then check each box and prepare the faces separately.');
-    }else if(photo&&gallery.fullPhotos().some(p=>p.id===photo.id)&&photo.id!==source?.id)select(photo);
+    }else if(chosen)select(chosen);
     if(source&&makeover.proposal()?.photo?.id===source.id)makeover.clear();
     root.scrollIntoView({block:'start',behavior:'smooth'});
     return true;
   }
   function exit(){
     ++epoch;busy=$('fullInputs').disabled=false;
+    resetPair();
     select(null);
     root.hidden=true;
-    for(const node of root.querySelectorAll('select:not(#fullCount)'))node.replaceChildren();
+    for(const node of root.querySelectorAll('select:not(#fullCount):not([id^=fullVoice])'))node.replaceChildren();
   }
   function revoke(id){
     if(root.hidden)return;
-    if(source?.id!==id&&!displayed.some(s=>s.profile===id||s.wardrobe===id||s.persona===id)
+    if(saved?.id!==id&&source?.id!==id&&!displayed.some(s=>s.profile===id||s.wardrobe===id||s.persona===id)
        &&!slots.some(i=>field('Face',i).value===id||field('Fit',i).value===id||field('Persona',i).value===id))return;
     exit();
     alertUser('A scene item is no longer available. Restored your regular studio.');
@@ -256,7 +293,7 @@
     detected=true;
     if(count()!==found.length){status('The number of faces differs from your selection. Check the photo and boxes.',true);return}
     index=0;found.forEach((b,i)=>{boxes[i]={x:b.x,y:b.y,w:b.w,h:b.h}});
-    draw();status('Check each box and choose a ready face, or prepare one from the photo.');
+    draw();check();status('Check each box and choose a face for each speaker.');
   }
   async function crop(i,version){
     if(!permitted())return;
@@ -267,11 +304,11 @@
     gallery.photoUpdated(p);
     await makeover.preview(p,null,'avatar',field('Name',i).value.trim()||'Model '+number(i));
     if(epoch!==version)return;
-    status('Review the crop for Model '+number(i)+'. Prepare each face separately. Choose the completed looks under Ready face.');
+    status('Review the crop for speaker '+number(i)+'. After preparation, select the finished face here.');
   }
   function snapshot(animate){
     const people=slots.slice(0,count()).map(i=>({
-      ...(field('Persona',i).value?{persona:field('Persona',i).value}:{}),
+      ...(field('Persona',i).value?{persona:field('Persona',i).value}:customVoices[i]?{voice:customVoices[i]}:{}),
       name:field('Name',i).value.trim(),profile:field('Face',i).value,
       wardrobe:field('Fit',i).value,tint:tints[i],...boxes[i]
     }));
@@ -284,12 +321,87 @@
       if(Math.min(a.x+a.w,b.x+b.w)>Math.max(a.x,b.x) && Math.min(a.y+a.h,b.y+b.h)>Math.max(a.y,b.y))throw Error('Separate the two face boxes before continuing.');
     }
     if(people.some(s=>Math.min(s.w,s.h)*Math.min(source.width,source.height)<8))throw Error('Choose a larger face area.');
-    if(animate&&people.some(s=>!s.profile))throw Error('Choose a ready face for each model before starting the scene.');
+    if(animate&&people.some(s=>!s.profile)){
+      index=people.findIndex(s=>!s.profile);draw();
+      throw Error('For speaker '+number(index)+', select a prepared face or choose Prepare face.');
+    }
     return people;
   }
-  function stageScene(animate){
+  function couple(row=null,activate=false){
+    if(!loaded||busy||!window.fullframe)throw Error('Wait for the studio to finish loading.');
+    const photo=row&&gallery.fullPhotos().find(p=>p.id===row.scene?.photo);
+    if(row&&(!photo||!row.available||!row.scene?.confirm||row.scene.slots.length!==2))
+      throw Error('This couple is unavailable. Check the photo and prepared faces.');
+    if(!open())throw Error('The studio is unavailable. Try again.');
+    resetPair();
+    pairMode=true;saved=row;
+    select(photo);
+    if(!row){
+      $('coupleName').focus({preventScroll:true});
+      return;
+    }
+    $('coupleName').value=row.name;
+    row.scene.slots.forEach((s,i)=>{
+      const {x,y,w,h}=s;
+      boxes[i]={x,y,w,h};
+      tints[i]=s.tint||'';
+      customVoices[i]=s.voice||'';
+      field('Persona',i).value=s.persona||'';
+      field('Name',i).value=s.name;
+      field('Face',i).value=s.profile;
+      field('Fit',i).value=s.wardrobe||'';
+      field('Tint',i).value=s.tint||'#446681';
+      bindAvatar(i);
+      if(field('Persona',i).value!==(s.persona||'')||field('Face',i).value!==s.profile||
+        field('Name',i).value!==s.name||field('Fit',i).value!==(s.wardrobe||'')){
+        exit();
+        throw Error('The speakers or outfits changed. Reopen My avatars to refresh.');
+      }
+    });
+    $('fullRights').checked=true;
+    draw();check();status('Edit either speaker and save your changes, or choose Use scene.');
+    if(activate)stageScene(true,true)();
+  }
+  function checkCouples(rows){
+    if(!saved||saving)return;
+    const pair=rows.find(p=>p.id===saved.id);
+    if(!pair?.available){revoke(saved.id);return}
+    if(pair.revision>saved.revision){
+      stale=true;
+      check();status('This couple changed elsewhere. Reopen it in My avatars.',true);
+    }
+  }
+  async function saveCouple(version){
+    if(!permitted()||count()!==2||stale)return;
+    const name=$('coupleName').value.trim();
+    if(!name)throw Error('Enter a name for your couple.');
+    const people=snapshot(true);
+    for(const [i,s] of people.entries())if(!s.persona)s.voice=field('Voice',i).value;
+    const scene={photo:source.id,slots:people,confirm:true};
+    const change=saved?{action:'edit',id:saved.id,revision:saved.revision}:{action:'create'};
+    saving=true;check();status('Saving to My avatars…');
+    try{
+      const result=await gallery.request('/couples',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...change,name,scene})});
+      if(version!==epoch)return;
+      saved=result.item;pairMode=true;dirty=false;
+      window.makeover.savedCouples(result.items);
+      $('coupleName').value=saved.name;
+      for(const [i,s] of people.entries())customVoices[i]=s.voice||'';
+      // Voice and name edits can apply to the next turn without reloading
+      // either face. Leave the current turn and its audio entirely alone.
+      const sameFrame=active?.photo===scene.photo&&active.slots.length===2&&people.every((s,i)=>
+        ['x','y','w','h','profile','persona','wardrobe','tint'].every(k=>active.slots[i][k]===s[k]));
+      if(sameFrame){
+        displayed=people;active=scene;window.personas.voiceLabel();
+        banner.firstElementChild.textContent=saved.name;
+        status('Saved in My avatars. The selected voices apply on the next live turn. Preview replays the same recording.');
+      }else status('Saved in My avatars. Choose Use scene to apply this couple.');
+    }finally{saving=false;check()}
+  }
+  function stageScene(animate,newChat=false){
     return guarded(async version=>{
-      if(!permitted())return;
+      if(!permitted()||stale)return;
       if(phase!=='idle'||turn||mic)throw Error('Finish the current turn and end the call before changing scenes.');
       const people=snapshot(animate);
       rendering=true;status('Loading the scene…');
@@ -298,19 +410,37 @@
         else await fullframe.preview(source,people);
       }catch(e){if(version===epoch)clearStage();throw e}
       if(version!==epoch)return;
+      if(newChat)window.personas.clearChat();
       rendering=false;displayed=people;
       active=animate?{photo:source.id,slots:people,confirm:true}:null;preview=!animate;
+      window.personas.voiceLabel();
       document.body.classList.add('fullView');
       document.body.classList.toggle('fullDraft',preview);
       banner.hidden=false;
-      banner.firstElementChild.textContent=(preview?'Preview · ':'')+people.map(s=>s.name).join(' & ');
-      status(animate?'Scene active. Preview alternates speakers using the same configured recording. Start a call to hear the selected voices.':'Preview only. Choose a ready face for each model and use the scene.');
+      const label=(saved&&!dirty)?saved.name:people.map(s=>s.name).join(' & ');
+      banner.firstElementChild.textContent=(preview?'Preview · ':'')+label;
+      const hint=document.querySelector('meta[name="studio-paid"]')?.content==='no'
+        ?'Preview uses the same recorded voice. Live calls are unavailable on this account.'
+        :'Preview uses the same configured recording. Start a call to hear the selected voices.';
+      status(animate?'Scene active. '+hint:'Preview only. Choose a prepared face for each person, then Use scene.');
       if(matchMedia('(max-width:950px)').matches)$('studio').scrollIntoView({behavior:'smooth',block:'start'});
     });
   }
+  function leave(){
+    if(saving)return false;
+    if(dirty&&pairMode&&!confirm('Discard unsaved couple edits?'))return false;
+    exit();
+    return true;
+  }
   entry.onclick=()=>open(gallery.current());
-  $('fullExit').onclick=banner.querySelector('button').onclick=exit;
-  $('fullPhoto').onchange=()=>select(gallery.fullPhotos().find(p=>p.id===$('fullPhoto').value));
+  $('fullExit').onclick=banner.querySelector('button').onclick=leave;
+  $('fullCollection').onclick=()=>{if(leave())$('avatars').click()};
+  $('coupleName').oninput=edit;
+  $('coupleSave').onclick=guarded(saveCouple);
+  $('fullPhoto').onchange=()=>{
+    if(pairMode)edit();
+    select(gallery.fullPhotos().find(p=>p.id===$('fullPhoto').value),pairMode);
+  };
   $('fullCount').onchange=()=>{
     detected=true;clearStage();defaults();
     $('fullRights').checked=false;check();
@@ -330,7 +460,9 @@
     status('Saving your photo privately…');
     const photo=await gallery.request('/library?'+new URLSearchParams({name:'Full body',type:'photo'}),{method:'POST',body:file});
     if(version!==epoch)return;
-    gallery.photoUpdated(photo);refresh();select(photo);
+    gallery.photoUpdated(photo);refresh();
+    if(pairMode)edit();
+    select(photo,pairMode);
   });
   $('fullPreview').onclick=stageScene(false);
   $('fullActivate').onclick=stageScene(true);
@@ -338,10 +470,12 @@
     field('Tab',i).onclick=()=>{index=i;draw()};
     field('Persona',i).onchange=()=>{bindAvatar(i,true);edit()};
     field('Crop',i).onclick=guarded(version=>crop(i,version));
-    field('Voice',i).onclick=()=>$('preferences').click();
+    field('Voice',i).onchange=()=>{customVoices[i]=field('Voice',i).value;edit()};
+    field('Voice',i).onfocus=field('Name',i).onfocus=()=>{index=i;draw()};
     field('Tint',i).oninput=()=>{tints[i]=field('Tint',i).value;draw();edit()};
     field('Natural',i).onclick=()=>{tints[i]='';field('Tint',i).value='#446681';draw();edit()};
-    for(const key of ['Fit','Name','Face'])field(key,i).oninput=edit;
+    field('Face',i).onchange=()=>{bindAvatar(i);edit()};
+    for(const key of ['Fit','Name'])field(key,i).oninput=edit;
     field('Box',i).onkeydown=e=>{
       const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
       if(!dir)return;
@@ -376,5 +510,5 @@
   map.onpointermove=place;
   map.onlostpointercapture=()=>{drag=null};
   window.addEventListener('avatar-settings',refresh);
-  window.ensemble={open,exit,revoke,refresh,speaker,previewing:()=>preview||rendering,context:()=>active};
+  window.ensemble={open,exit,revoke,refresh,speaker,couple,checkCouples,previewing:()=>preview||rendering,context:()=>active};
 })();

@@ -24,14 +24,15 @@
       <div class="ap-scroll">
         <fieldset id="avatarFields">
           <section id="avatarShelf">
-            <div class="av-head"><div><h3>Your collection</h3><p>Switching avatars starts a new chat.</p></div>
-              <button type="button" id="avatarNew" class="ap-save">＋ New avatar</button>
+            <div class="av-columns av-new">
+              <button type="button" id="avatarNew" class="av-button">＋ New avatar</button>
+              <button type="button" id="coupleNew" class="ap-save">＋ New couple</button>
             </div>
-            <input type="search" id="avatarSearch" placeholder="Find an avatar…" aria-label="Find an avatar" hidden>
+            <p class="av-note">Choose a couple to open both speakers together. Switching starts a new chat.</p>
+            <input type="search" id="avatarSearch" placeholder="Find an avatar or couple…" aria-label="Find an avatar or couple" hidden>
             <div id="avatarList"></div>
             <section class="ap-section">
-              <h3>Avatar memories</h3>
-              <p>Choose which journal your avatars use. This applies only to your account.</p>
+              <h3>Memories in this account</h3>
               <div class="av-head av-scope">
                 <select id="avatarScope" aria-label="Memory scope">
                   <option value="individual">Individual · One journal per avatar</option>
@@ -40,8 +41,17 @@
                 <button type="button" id="avatarScopeSave" class="av-button" disabled>Apply</button>
               </div>
               <p id="avatarScopeHint"></p>
-              <p>Switching starts a fresh chat. Existing notes stay in their original journals. Switch back to see them again.</p>
+              <p>Switching journals starts a fresh chat. Existing notes stay in their original journal.</p>
             </section>
+          </section>
+          <section id="avatarShare" hidden>
+            <h3 id="avatarShareName"></h3>
+            <p id="avatarShareDetails"></p>
+            <p>Their copy is permanent. They can edit and reshare it, even if you later edit or archive yours. Your personality text, conversations, memories, history and settings stay private.</p>
+            <label class="ap-label">Recipient’s sign-in email
+              <input id="avatarRecipient" type="email" inputmode="email" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="Email of an existing user">
+            </label>
+            <label class="ap-toggle"><input type="checkbox" id="avatarConsent"><span id="avatarShareConsent"></span></label>
           </section>
           <section id="avatarEditor" hidden>
             <p id="avatarSource"></p>
@@ -75,7 +85,7 @@
   const picker=$('avatarPicker'),list=$('avatarList'), editor=$('avatarEditor'), scope=$('avatarScope');
   const defaultFace={id:'avatar',name:'Avatar · Original',character:'avatar'};
   const prefs='avatar.lastAvatar';
-  let data=null, id='main', editing=null, dirty=false, saving=false, switching=false, epoch=0;
+  let data=null, couples=[], id='main', editing=null, sharing=null, dirty=false, saving=false, switching=false, epoch=0;
   const items=()=>data?.items||[];
   const find=key=>items().find(row=>row.id===key);
   const active=()=>id==='main'?null:id;
@@ -86,7 +96,8 @@
   const message=s=>{$('avatarNotice').textContent=s||''};
   const warn=err=>modal.open?message(err.message):alertUser(err.message);
   const checkIdle=()=>{
-    if(!online||!loaded||phase!=='idle'||call||mic||turn||switching)
+    if(!loaded||!online)throw Error('Wait for Ready before opening an avatar.');
+    if(phase!=='idle'||call||mic||turn||switching)
       throw Error('Finish the current turn and end the call first.');
   };
   function remember(key){
@@ -107,7 +118,13 @@
       $('identity').textContent=row.name;
       document.querySelector('#closet h1').textContent='Dress '+row.name;
     }
-    $('voiceLabel').textContent='OpenAI '+title(row?.voice||find('main')?.voice||'marin');
+    voiceLabel();
+  }
+  function voiceLabel(){
+    const people=window.ensemble?.context()?.slots;
+    const names=people?people.map((s,i)=>title(s.voice||find(s.persona)?.voice||preferences.settings['voice'+(i+1)]||['cedar','marin'][i]))
+      :[title(current()?.voice||find('main')?.voice||'marin')];
+    $('voiceLabel').textContent='OpenAI '+names.join(' / ');
   }
   async function use(key,restore=false){
     const row=available().find(p=>p.id===key);
@@ -134,8 +151,8 @@
     const changed=scope.value!==data.scope;
     $('avatarScopeSave').disabled=!changed;
     $('avatarScopeHint').textContent=scope.value==='shared'
-      ? 'Avatars with memory enabled can use new notes in the shared journal. Individual notes stay separate.'
-      : 'Each avatar with memory enabled uses only its own notes. The shared journal stays separate.';
+      ? 'Your avatars with memory enabled use one journal. Other users cannot see it.'
+      : 'Each avatar with memory enabled uses its own notes.'
   }
   function element(tag,text,cls){
     const el=document.createElement(tag);
@@ -146,45 +163,95 @@
   function renderRows(){
     const q=$('avatarSearch').value.trim().toLocaleLowerCase();
     const all=items();
-    $('avatarSearch').hidden=all.length<6&&!q;
+    $('avatarSearch').hidden=all.length+couples.length<6&&!q;
     const rows=[],profiles=new Map(faces().map(f=>[f.id,f]));
     const eligible=new Set(available().map(p=>p.id));
-    for(const p of all){
-      if(!p.name.toLocaleLowerCase().includes(q))continue;
+    const matches=text=>text.toLocaleLowerCase().includes(q);
+    function card(p,pair,caption,src){
       const row=element('article');
-      row.dataset.avatar=p.id;
-      if(p.id===id)row.className='av-current';
-      const image=element('img'), face=profiles.get(p.profile);
+      row.dataset[pair?'couple':'avatar']=p.id;
+      if(!pair&&p.id===id)row.className='av-current';
+      const image=element('img');
       image.alt='';image.loading='lazy';
-      if(face)image.src=studioPath(face.rest||'/back.jpg');
-      else image.hidden=true;
+      if(src)image.src=studioPath(src);else image.hidden=true;
       const info=element('div');
-      const state=p.archived?'Archived':!eligible.has(p.id)?'Choose a face':p.id===id?'Active':p.id==='main'?'Main':'';
-      info.append(element('strong',p.name),element('small',[state,title(p.voice)].filter(Boolean).join(' · ')));
-      row.append(image,info);
-      function button(action,label){
+      info.append(element('strong',p.name),element('small',caption));
+      const actions=element('div',undefined,'av-actions');
+      row.append(image,info,actions);
+      rows.push(row);
+      return (action,label,task)=>{
         const b=element('button',label,'av-button');
         b.type='button';b.dataset.action=action;
         b.setAttribute('aria-label',label+' '+p.name);
-        b.onclick=()=>run(async()=>{
-          if(action==='edit')return edit(p);
-          if(action==='restore')return save({action,id:p.id,revision:p.revision},'Avatar restored.');
-          await use(p.id);
-          modal.close();
-        });
-        row.append(b);
-      }
-      if(p.archived)button('restore','Restore');
+        b.onclick=()=>run(task);
+        actions.append(b);
+      };
+    }
+    for(const p of couples){
+      const cast=p.scene?.slots||[];
+      if(![p.name,...cast.map(s=>s.name)].some(matches))continue;
+      const photo=p.available&&gallery.fullPhotos().find(f=>f.id===p.scene?.photo);
+      const caption=photo?cast.map(s=>s.name+' · '+title(s.voice||find(s.persona)?.voice)).join('   /   '):p.available&&!loaded?'Loading the photo…':'Photo or face unavailable';
+      const button=card(p,true,'Couple · '+caption,photo?.url);
+      if(!photo)continue;
+      if(!cast.some(s=>profiles.get(s.profile)?.shared||(s.wardrobe&&gallery.find(s.wardrobe)?.shared)))
+        button('share','Share',()=>share(p,'couple'));
+      for(const [action,label] of [['edit','Edit'],['use','Use']])button(action,label,async()=>{
+        checkIdle();
+        window.ensemble.couple(p,action==='use');
+        modal.close();
+      });
+    }
+    for(const p of all){
+      if(!matches(p.name))continue;
+      const face=profiles.get(p.profile);
+      const state=p.archived?'Archived':!eligible.has(p.id)?'Choose a face':p.id===id?'Active':p.id==='main'?'Main':'';
+      const button=card(p,false,[state,title(p.voice)].filter(Boolean).join(' · '),face&&(face.rest||'/back.jpg'));
+      if(p.archived)button('restore','Restore',()=>save({action:'restore',id:p.id,revision:p.revision},'Avatar restored.'));
       else{
-        if(p.id!=='main')button('edit','Edit');
-        if(id!==p.id&&eligible.has(p.id))button('use','Use');
+        if(eligible.has(p.id)&&!face?.shared)button('share','Share',()=>share(p,'persona'));
+        if(p.id!=='main')button('edit','Edit',()=>edit(p));
+        if(id!==p.id&&eligible.has(p.id))button('use','Use',async()=>{await use(p.id);modal.close()});
       }
-      rows.push(row);
     }
     list.replaceChildren(...rows.length?rows:[element('p','No matching avatars.')]);
   }
+  function clearShare(){
+    sharing=null;
+    $('avatarShare').hidden=true;
+    $('avatarRecipient').value='';
+    $('avatarConsent').checked=false;
+    $('avatarShareName').textContent='';
+  }
+  function share(row,kind){
+    clearShare();
+    const pair=kind==='couple';
+    sharing={kind,id:row.id,revision:row.revision};
+    dirty=false;message('');
+    $('avatarTitle').textContent=pair?'Share couple':'Share avatar';
+    $('avatarShelf').hidden=true;
+    $('avatarShare').hidden=$('avatarSave').hidden=$('avatarBack').hidden=false;
+    $('avatarShareName').textContent=row.name;
+    $('avatarShareDetails').textContent=pair
+      ? 'This user gets a private copy of the entire photo, both speakers’ names, voices, faces, animation data and selected outfit images.'
+      : 'This user gets a private copy of the avatar’s name, voice, face and animation data.';
+    $('avatarShareConsent').textContent=pair
+      ? 'I have permission from everyone shown for this user to keep, animate and reshare these images.'
+      : 'I have permission for this user to keep, animate and reshare this face.';
+    $('avatarSave').textContent='Share a copy';
+    modal.querySelector('.ap-scroll').scrollTop=0;
+  }
+  async function sendCopy(){
+    const recipient=$('avatarRecipient'),email=recipient.value.trim();
+    if(!email||!recipient.validity.valid)throw Error('Enter the sign-in email for another studio user.');
+    if(!$('avatarConsent').checked)throw Error('Confirm permission before sharing this copy.');
+    const payload={...sharing,email,confirm:true};
+    message('Copying to '+email+'…');
+    await gallery.request('/share',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    shelf();message('Shared a private copy with '+email+'. No email was sent.');
+  }
   function shelf(){
-    editing=null;dirty=false;
+    clearShare();editing=null;dirty=false;
     $('avatarTitle').textContent='My avatars';
     editor.hidden=$('avatarBack').hidden=$('avatarSave').hidden=true;
     $('avatarShelf').hidden=false;
@@ -227,9 +294,12 @@
     if(saving||switching)return;
     const version=++epoch, before=current(), held=data?.scope;
     try{
-      const payload=await gallery.request('/personas');
+      const [payload,pairs]=await Promise.all([gallery.request('/personas'),gallery.request('/couples')]);
       if(version!==epoch||saving||switching)return;
+      couples=pairs.items;
+      window.makeover.savedCouples(couples);
       apply(payload);
+      window.ensemble?.checkCouples(couples);
       const invalid=active()&&!available().some(p=>p.id===id);
       const changed=before&&before.revision!==current()?.revision;
       const memoryChanged=held!=null&&held!==data.scope;
@@ -242,7 +312,12 @@
         location.reload();return;
       }
       if(modal.open){
-        if(editor.hidden)renderRows();
+        if(sharing){
+          const source=(sharing.kind==='couple'?couples:items()).find(p=>p.id===sharing.id);
+          if(!source?.available||source.revision!==sharing.revision){
+            shelf();message('The selection changed. Check the latest version before sharing.');
+          }
+        }else if(editor.hidden)renderRows();
         else if(editing&&find(editing.id)?.revision!==editing.revision){
           shelf();message('The avatar changed elsewhere. Open its latest version to continue.');
         }
@@ -272,6 +347,7 @@
       saving=false;
       $('avatarFields').disabled=$('avatarSave').disabled=$('avatarClose').disabled=$('avatarBack').disabled=false;
       if(!editor.hidden&&!dirty&&modal.open)$('avatarName').focus();
+      if(sharing&&modal.open&&!dirty)$('avatarRecipient').focus();
     }
   }
   async function save(body,note){
@@ -292,7 +368,17 @@
     if(!saving&&canDiscard())modal.close();
   };
   $('avatarBack').onclick=()=>{if(!saving&&canDiscard())shelf()};
+  modal.onclose=clearShare;
+  $('avatarRecipient').oninput=()=>{
+    dirty=true;
+    $('avatarConsent').checked=false;
+  };
   $('avatarNew').onclick=()=>edit(null);
+  $('coupleNew').onclick=()=>run(async()=>{
+    checkIdle();
+    window.ensemble.couple();
+    modal.close();
+  });
   $('avatarSearch').oninput=renderRows;
   scope.onchange=scopeInfo;
   $('avatarScopeSave').onclick=()=>run(()=>save({action:'memory',scope:scope.value,generation:data.generation},'Memory setting saved.'));
@@ -320,7 +406,9 @@
   editor.oninput=()=>dirty=true;
   modal.querySelector('form').onsubmit=e=>{
     e.preventDefault();
-    if(editor.hidden||saving)return;
+    if(saving)return;
+    if(sharing){run(sendCopy);return}
+    if(editor.hidden)return;
     const body={action:editing?'edit':'create',name:$('avatarName').value.trim(),profile:$('avatarProfile').value,
       personality:$('avatarPersonality').value.trim(),voice:$('avatarVoice').value};
     if(!body.name||!body.profile||!body.voice){message('Enter a name and choose a ready face and voice.');return}
@@ -337,5 +425,5 @@
     const key=picker.value;picker.value=id;
     if(key!==id)try{await use(key)}catch(e){warn(e)}
   };
-  window.personas={active,current,available,refresh,restore};
+  window.personas={active,current,available,refresh,restore,clearChat,voiceLabel};
 })();

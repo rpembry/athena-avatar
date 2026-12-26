@@ -88,6 +88,17 @@ def root():
     return folder
 
 
+def _manifest(folder):
+    state = read(folder / "manifest.json")
+    if "delivery" in state:
+        # Files are staged before the SQLite transaction commits. A failed or
+        # interrupted delivery must never surface through listing or direct URLs.
+        from sharing import require_delivery
+
+        require_delivery(state["delivery"])
+    return state
+
+
 def local(key, *, owned=False):
     if accounts.current().demo:
         raise ValueError("Unknown portrait")
@@ -101,6 +112,7 @@ def local(key, *, owned=False):
     folder = (accounts.SHARED if row else root()) / key
     if not folder.is_dir() or folder.is_symlink():
         raise ValueError("Unknown portrait")
+    _manifest(folder)
     return folder
 
 
@@ -187,7 +199,7 @@ def worker_active():
 
 
 def describe(folder):
-    state = read(folder / "manifest.json")
+    state = _manifest(folder)
     key = state["id"]
     if key != folder.name or not KEY.fullmatch(key):
         raise ValueError("Invalid profile")

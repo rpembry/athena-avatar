@@ -261,6 +261,8 @@ def _words(text):
 
 
 _NOUNS = {
+    "couple": "couple",
+    "pair": "couple",
     "model": "profile",
     "avatar": "persona",
     "persona": "persona",
@@ -324,11 +326,16 @@ def spoken(text):
     )
     import personas
 
+    import couples
+
     entries.extend(personas.spoken_entries())
+    entries.extend(couples.spoken_entries())
     matches = []
     for key, category, name, is_shared in entries:
         title = _words(name)
         aliases = {title, re.sub(r"^avatar (?:outfit|scene|appearance) ", "", title)}
+        if category == "couple" and "&" in name:
+            aliases.add(_words(name.replace("&", " and ")))
         # Never let a type or article silently select a different exact name.
         qualified = not qualifier or (qualifier == "shared") == is_shared
         if (
@@ -337,7 +344,7 @@ def spoken(text):
             and (
                 query in aliases
                 or (
-                    (category == kind or first == "avatar" and category == "profile")
+                    (category == kind or first == "avatar" and category in ("profile", "couple"))
                     and target
                     and target in aliases
                 )
@@ -345,7 +352,7 @@ def spoken(text):
                     (
                         _NOUNS.get(last) == category
                         or last == "avatar"
-                        and category == "profile"
+                        and category in ("profile", "couple")
                     )
                     and stem
                     and stem in aliases

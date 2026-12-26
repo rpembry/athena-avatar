@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import hashlib
-import accounts, catalog, personas
+import accounts, catalog, personas, couples, sharing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -183,7 +183,7 @@ class Session(direction.Director):
         if scene:
             tag = (
                 version, scene["photo"],
-                tuple((s.get("persona"), s["name"], s["profile"]) for s in scene["slots"]),
+                tuple((s.get("persona"), s["name"], s["profile"], s.get("voice")) for s in scene["slots"]),
             )
         else:
             tag = (version, self.persona, profiles.character_for(self.profile))
@@ -224,7 +224,7 @@ class Session(direction.Director):
             person = personas.get(self.persona)
             self.persona_name, choice = person["name"], person["voice"]
         else:
-            choice = home.settings(profiles.character_for(self.profile))[
+            choice = seats[slot].get("voice") or home.settings(profiles.character_for(self.profile))[
                 "voice" + str(slot + 1)
             ]
         session = self.voices.get(slot)
@@ -773,6 +773,7 @@ async def serve(request):
             f'<meta name="studio-scope" content="{user.token}">'
             f'<meta name="studio-mode" content="{mode}">'
             f'<meta name="studio-revision" content="{REVISION}">'
+            f'<meta name="studio-paid" content="{"yes" if user.paid else "no"}">'
             f'<meta name="studio-admin" content="{"yes" if user.admin else "no"}">'
         )
         html = FILES[route].read_text().replace("<head>", "<head>" + tags, 1)
@@ -927,6 +928,8 @@ def studio(host, model, models, pool, speech, sample):
 
     app = web.Application(client_max_size=13 * 1024**2, middlewares=[private])
     personas.install(app, host)
+    couples.install(app, host)
+    sharing.install(app, host, lambda key: changed(app[SERVICE], personal=key))
     body.install(app, host)
     catalog.install(app, host)
     profiles.install(app, host)

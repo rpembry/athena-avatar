@@ -16,7 +16,7 @@ import sqlite3
 import unicodedata
 import uuid
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 
 import accounts
@@ -198,8 +198,8 @@ def _taken(db, folder, name, except_id=""):
     )
 
 
-def add(raw_bytes, name, kind="photo"):
-    """Register a user-provided original. Return its public metadata."""
+def add(raw_bytes, name, kind="photo", *, transaction=None):
+    """Register an original, optionally within the recipient's import transaction."""
     kind = _kind(kind)
     original_name = _name(name, 255)
     title = re.sub(
@@ -210,7 +210,7 @@ def add(raw_bytes, name, kind="photo"):
     photo_id = uuid.uuid4().hex
     stamp = datetime.now(UTC).isoformat()
     folder = TYPES[kind]
-    with _db(write=True) as db:
+    with (_db(write=True) if transaction is None else nullcontext(transaction)) as db:
         display = title
         serial = 2
         while _taken(db, folder, display):

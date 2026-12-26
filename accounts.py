@@ -16,6 +16,12 @@ DIRECTORY = HERE / "data" / "access" / "accounts.json"
 _USER = ContextVar("studio_account")
 _users = {}
 _demos = {}
+_emails = {}
+
+
+def email_for(key):
+    """Resolve an exact recipient internally. No account directory is sent to browsers."""
+    return _emails.get(key)
 
 
 @dataclass(frozen=True)
@@ -143,6 +149,8 @@ def configure(root=HERE, entries=None):
         )
     if len({v.token for v in users.values()}) != len(users):
         raise ValueError("Duplicate account namespace.")
+    _emails.clear()
+    _emails.update({r["key"]: r["email"].casefold() for r in entries})
     _users.clear()
     _users.update(users)
     _demos.clear()

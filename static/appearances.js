@@ -329,7 +329,15 @@ window.makeover=(()=>{
     card.append(info,actions);return card;
   }
   let lastList='',lastJobs='',recentReady='';
+  let pairedPhotos=new Set(),lastOffline=false;
+  function savedCouples(rows){
+    // A failed single-person fit stays in Photos for review. Once the photo
+    // has a working pair it no longer needs a recovery banner on every visit.
+    pairedPhotos=new Set(rows.filter(row=>row.available&&row.scene).map(row=>row.scene.photo));
+    refresh(faces,active,lastOffline);
+  }
   function refresh(list,id,offline){
+    lastOffline=offline;
     const completed=list.find(f=>f.status==='ready'&&faces.some(old=>old.id===f.id&&pending(old)));
     if(completed){
       recentReady=completed.id;
@@ -345,7 +353,7 @@ window.makeover=(()=>{
       $('portraitIcon').src=studioPath(choices.find(p=>p.id===id)?.rest||original.rest);
       lastList=key;
     }
-    const jobs=faces.filter(f=>pending(f)||(!dismissed.has(f.id)&&(
+    const jobs=faces.filter(f=>pending(f)||(!dismissed.has(f.id)&&!(f.face_error&&pairedPhotos.has(f.photo_id))&&(
       (f.id===recentReady&&active!==f.id)||(f.status!=='ready'&&f.photo_id))));
     const summary=JSON.stringify(jobs)+offline;
     if(summary!==lastJobs){
@@ -399,5 +407,5 @@ window.makeover=(()=>{
     if(queued===id)queued='';
     if([proposal?.photo?.id,proposal?.choice?.photo?.id,proposal?.retry?.id].includes(id))clear();
   }
-  return {init,backends,clear,draft,revoke,preview,refresh,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
+  return {init,backends,clear,draft,revoke,preview,refresh,savedCouples,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
 })();

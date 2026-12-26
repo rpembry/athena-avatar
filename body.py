@@ -13,6 +13,7 @@ import unicodedata
 from functools import lru_cache
 
 import accounts
+import dialogue
 import library
 import numpy as np
 import profiles
@@ -102,7 +103,7 @@ def validate(scene):
     for slot in slots:
         if not isinstance(slot, dict) or not (_COORDS | {"name", "profile"}) <= set(
             slot
-        ) <= (_COORDS | {"name", "profile", "wardrobe", "tint", "persona"}):
+        ) <= (_COORDS | {"name", "profile", "wardrobe", "tint", "persona", "voice"}):
             raise ValueError("Choose a name, face and position for each speaker.")
         box = _box({k: slot[k] for k in _COORDS})
         if min(box["w"], box["h"]) * min(photo["width"], photo["height"]) < 8:
@@ -146,7 +147,13 @@ def validate(scene):
             dict(box, name=name, profile=profile, wardrobe=outfit, tint=tint.lower())
         )
         if "persona" in slot:
+            if "voice" in slot:
+                raise ValueError("Edit the voice in My avatars for a saved speaker.")
             result[-1]["persona"] = identity["id"]
+        elif "voice" in slot:
+            if slot["voice"] not in dialogue.VOICES:
+                raise ValueError("Choose an available speaker voice.")
+            result[-1]["voice"] = slot["voice"]
     return {"photo": photo["id"], "confirm": True, "slots": result}
 
 

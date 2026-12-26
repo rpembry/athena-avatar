@@ -1,5 +1,7 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
+// The server enforces account permissions. Older pages may lack this hint.
+const localOnly = !demoMode && document.querySelector('meta[name="studio-paid"]')?.content === 'no';
 const stage = $('studio'),
   canvas = $('view'),
   pen = canvas.getContext('2d', { alpha: false });
@@ -105,6 +107,11 @@ function state(next) {
   const blocked = !loaded || !online || ['stopping', 'permission'].includes(next);
   $('talk').disabled = blocked;
   $('preview').disabled = blocked || !idle || call;
+  if (localOnly) {
+    // Keep the second button available to discard one-shot recordings.
+    $('call').hidden = !recording;
+    $('talk').style.gridColumn = recording ? '' : '1 / -1';
+  }
   $('call').disabled = !call && (blocked || (!idle && !recording && !busy));
   $('talk').classList.toggle('stop', busy);
   $('talk').querySelector('span').textContent = busy ? 'Interrupt' : recording ? 'Send' : 'Talk';
@@ -136,8 +143,10 @@ function state(next) {
       : 'You can interrupt or pick another role.',
     stopping: barging ? 'Listening. Keep speaking.' : 'Finishing the turn…',
   }[next];
-  if (demoMode) {
-    if (idle) $('tip').textContent = 'Try “Wear the astronaut suit” or “Make it snow.”';
+  if (demoMode || localOnly) {
+    if (idle) $('tip').textContent = localOnly
+      ? 'Talk accepts local commands. Preview plays a recording. Live chat and paid designs are off.'
+      : 'Try “Wear the astronaut suit” or “Make it snow.”';
     if (recording && !call) $('tip').textContent = 'Send to the local recognizer or cancel with Esc.';
     if (next === 'waiting') $('tip').textContent = turn?.sample ? 'Playing the recorded preview…' : 'Checking your local command…';
   }
@@ -610,6 +619,11 @@ function connect() {
       return;
     }
     if (m.type === 'control') {
+      if (localOnly && ['draft', 'generate'].includes(m.action)) {
+        answer.textContent = 'Paid designs are off for this account. Choose a saved look or upload a photo.';
+        window.studio.notice(answer.textContent);
+        return;
+      }
       answer.textContent = m.note;
       window.makeover.control(m, turn.proposal);
       if (m.action === 'visibility' && !demoMode && m.changed) window.gallery.visibilityChanged(m);
@@ -832,6 +846,7 @@ $('call').onclick = () => {
     endMic();
     return;
   }
+  if (localOnly) return;
   if (turn) interrupt(() => beginMic(true));
   else beginMic(true);
 };
@@ -958,6 +973,19 @@ function configureDemo() {
   $('text').placeholder = 'Try a demo command…';
 }
 configureDemo();
+if (localOnly) {
+  $('text').placeholder = 'Type a local command…';
+  $('text').setAttribute('aria-label', 'Type a local command');
+  $('tailor').hidden = $('describeLook').hidden = true;
+  document.querySelector('#newLookPanel p:not([id])').textContent = 'Upload a portrait or use a photo from your library.';
+  document.querySelector('.example').textContent = 'Try “Use the astronaut suit and keep it local.”';
+  // Preserve the label that My avatars updates when a saved voice changes.
+  const savedVoice = $('voiceLabel');
+  savedVoice.parentElement.replaceChildren('Saved voice · ', savedVoice, ' · Preview uses the configured recording');
+  const audioHelp = $('privacy').querySelectorAll('p');
+  audioHelp[0].textContent = 'Talk records one command. Choose Send for local speech recognition or Cancel to discard it.';
+  audioHelp[1].textContent = 'Live conversation is off for this account. Preview uses a saved recording. Your microphone audio stays on the local system.';
+}
 document.body.hidden = document.hidden;
 state('connecting');
 // The compositor and account controls are separate deferred scripts.
