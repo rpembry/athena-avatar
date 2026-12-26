@@ -16,12 +16,12 @@ Open the loopback URL in the terminal. Try changing the sample scenery or adding
 
 ## Configure the conversational application
 
-The complete interface lives in `static/`. The server binds to loopback. Keep it there. It has no user accounts or network login. The renderer requires separately licensed assets, compatible checkpoints and a GPU with a compatible PyTorch runtime. This source release includes no neural weights, private artwork, fitted likenesses, recorded speech, upstream vendor trees or deployment credentials. See [the asset contract](ASSETS.md).
+The complete interface lives in `static/`. The full server accepts requests only from a separately configured [authenticated gateway](GATEWAY.md) over a private Unix socket. Use the standalone preview above if you have no gateway. The renderer requires separately licensed assets, compatible checkpoints and a GPU with a compatible PyTorch runtime. This source release includes no neural weights, private artwork, fitted likenesses, recorded speech, upstream vendor trees or deployment credentials. See [the asset contract](ASSETS.md).
 
 1. Start with a dedicated Python 3.12 environment. Install the GPU build of PyTorch appropriate to your device, then the additional packages in `requirements-neural.txt`. Provision the asset pack described in the contract.
 2. Copy `config.example.json` outside the checkout. Set `AVATAR_CONFIG` to its absolute path. Unset optional paths should be omitted. Use `work_dir` to select an external model directory. Use `weather_zip` only if you want local weather. Entering a ZIP sends that location to weather services.
 3. Enable only the providers you intend to use. For OpenAI, provide `OPENAI_API_KEY` through the runtime environment or reference a separate access-restricted dotenv file through `credentials_file`. Keep credentials outside Git. Set the optional Codex executable and catalog paths for the installed CLI. A compatible local model server can be enabled through `worker_url`. Keep it on a trusted network.
-4. Run `python server.py` once the dependencies and licensed assets are installed. Use a recent browser with microphone permission. Try Preview with your own configured sample before starting a paid call. If weights or media are unavailable, use the standalone library preview.
+4. Set up the [gateway and private grants](GATEWAY.md), install the dependencies and licensed assets, then run `python server.py`. Open the authenticated gateway URL. Use a recent browser with microphone permission. Try Preview with your own configured sample before starting a paid call. If weights or media are unavailable, use the standalone library preview.
 
 ### Operation and privacy
 
@@ -41,3 +41,11 @@ During a spoken design review, try “Wear the astronaut suit instead and keep t
 ## License
 
 The original application source and documentation are available under the [MIT License](LICENSE). External models, assets, services and dependencies have their own terms. See [third-party notes](THIRD_PARTY.md) before provisioning the rendering stack.
+
+## One or two speakers in a full-body photo
+
+In the authenticated studio choose **Full body** and a private full-length photo, or open it from Photos. Confirm permission from everyone shown. Use fictional subjects or authorized, fully clothed non-public adults. Check the face boxes or place them manually. Assign a distinct name and prepared face to each speaker. Preparing a new face from an isolated crop requires another review. Try a saved outfit or fabric tint, then preview and choose **Use scene**. **Exit scene** returns to the regular studio. The source photograph stays intact. The draft and its consent belong to the current page.
+
+Preview replays the same configured recording and alternates speakers. Live calls use the voices set in Settings, initially Cedar and Marin. Address a speaker by name to select them. Otherwise the studio favors switching, with at most two consecutive unaddressed turns per speaker. Only one speaker replies per user turn. The other face uses idle motion. The player sets a bounded gain per live utterance in two-speaker scenes to reduce loudness changes. Live provider calls can incur charges. **Reset Models** also restores the two voice choices.
+
+Bodies and surroundings are still photographs. The composition places animated face tiles and optional clothing over them. Face angles, clothing edges and overlapping people can affect the result. See [full-body asset requirements](ASSETS.md#full-body-scenes).

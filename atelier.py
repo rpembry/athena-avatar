@@ -20,6 +20,7 @@ from aiohttp import web
 from dotenv import dotenv_values
 from PIL import Image
 
+import accounts
 import library
 
 from deployment import setting
@@ -33,8 +34,6 @@ def _openai_key():
 
 
 HERE = Path(__file__).resolve().parent
-VAULT = HERE / "vault" / "artifacts"
-LEDGER = HERE / "data" / "design-usage.jsonl"
 TEMPLATE = HERE / "static" / "back.jpg"
 TEMPLATE_SHA256 = setting("template_sha256", "")
 MODEL = setting("image_model", "gpt-image-2.6-sunburst")
@@ -168,6 +167,14 @@ def estimate(usage):
         return None
 
 
+def _artifacts():
+    return accounts.current().root / "vault" / "artifacts"
+
+
+def _ledger():
+    return accounts.current().root / "data" / "design-usage.jsonl"
+
+
 def _record(token, kind, state, usage=None, usd=None, request_id=None, photo=None):
     row = dict(
         id=token,
@@ -186,8 +193,8 @@ def _record(token, kind, state, usage=None, usd=None, request_id=None, photo=Non
         row["provider_request_id"] = request_id
     if photo:
         row["photo_id"] = photo
-    LEDGER.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(LEDGER, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    _ledger().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(_ledger(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as log:
         log.write(json.dumps(row, separators=(",", ":")) + "\n")
         log.flush()
@@ -196,10 +203,12 @@ def _record(token, kind, state, usage=None, usd=None, request_id=None, photo=Non
 
 def generated_appearance(photo_id):
     """Only an immutable library ID backed by a completed appearance receipt qualifies."""
+    if accounts.current().demo:
+        return False
     if not isinstance(photo_id, str) or not re.fullmatch("[a-f0-9]{32}", photo_id):
         return False
     try:
-        with LEDGER.open(encoding="utf-8") as stream:
+        with _ledger().open(encoding="utf-8") as stream:
             for line in stream:
                 try:
                     entry = json.loads(line)
@@ -222,8 +231,8 @@ def totals():
     # pricing information must remain visible, even after an application restart.
     totals_by_id = {}
     gaps = 0
-    if LEDGER.is_file():
-        with LEDGER.open(encoding="utf-8", errors="replace") as stream:
+    if not accounts.current().demo and _ledger().is_file():
+        with _ledger().open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
                 try:
                     entry = json.loads(line)
@@ -318,7 +327,7 @@ def _preserve(response, kind, description, token):
         raise DesignError(
             "OpenAI did not return a usable 16:9 PNG. Check the image usage estimate before retrying."
         ) from None
-    dest = VAULT / (token + ".png")
+    dest = _artifacts() / (token + ".png")
     dest_fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(dest_fd, "wb") as f:
         f.write(png)
@@ -339,6 +348,8 @@ def _preserve(response, kind, description, token):
 
 
 async def create(kind, description):
+    if accounts.current().demo or not accounts.current().paid:
+        raise DesignError("Paid designs are unavailable for this session.", 403)
     key = _key()
     if not key:
         raise DesignError(
@@ -346,7 +357,7 @@ async def create(kind, description):
         )
     route, payload = _request(kind, description)
     token = uuid.uuid4().hex
-    VAULT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _artifacts().mkdir(mode=0o700, parents=True, exist_ok=True)
     _record(token, kind, "pending")
     usage = {}
     usd = req = None

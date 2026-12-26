@@ -6,6 +6,7 @@ import os
 import socket
 from pathlib import Path
 
+import accounts
 import library
 from aiohttp import web
 
@@ -359,7 +360,13 @@ api('/library').then(data => {
 def build_app(port, directory):
     """Serve only the preview resources and the shared library routes."""
     host = f"{HOST}:{port}"
-    library.DB = directory / "photos.sqlite3"
+    visitor = accounts.Account("preview", directory, preview=True)
+
+    @web.middleware
+    async def single_user(request, handler):
+        with accounts.scope(visitor):
+            return await handler(request)
+
     pages = {
         "/": ("text/html", PAGE),
         "/preview.js": ("text/javascript", SCRIPT),
@@ -386,7 +393,7 @@ def build_app(port, directory):
             },
         )
 
-    app = web.Application(client_max_size=library.MAX_DATA)
+    app = web.Application(client_max_size=library.MAX_DATA, middlewares=[single_user])
     for path in pages:
         app.router.add_get(path, page)
     library.install(app, host)

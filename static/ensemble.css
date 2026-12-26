@@ -1,0 +1,54 @@
+#fullBody,#fullExit,#fullPanel button,#fullSceneBar button{font:550 13px system-ui;color:var(--mint);border-radius:9px}
+#fullBody {margin-left:auto;border:1px solid #41584c;gap:6px;padding:7px 10px}
+#fullBody:hover,#fullPanel button:hover:not(:disabled){background:#273e32}
+#fullBody + #original{margin-left:11px}
+#closet:has(> #fullPanel:not([hidden])) > :not(#fullPanel),.fullView #wx,.fullDraft #compose,.fullDraft .under,.fullDraft #preview{display:none!important}
+#fullPanel {color-scheme:dark;min-width:0}
+#fullPanel h2 {font:400 27px Georgia,serif;margin:0}
+#fullPanel p {color:#c0cec5;font-size:13px;line-height:1.48;margin:7px 0 12px}
+#fullPanel .fullHint{font-size:12px;color:#a0b4a8;margin:5px 0 10px}
+#fullPanel fieldset{border:0;margin:0;padding:0;min-width:0;max-width:100%}
+#fullPanel button{min-height:38px;background:#21352b;padding:7px 10px}
+#fullPanel button:disabled{opacity:.45}
+#fullPanel label,.fullVoices label{display:block;font-size:12px;color:var(--soft);min-width:0}
+#fullPanel select,#fullPanel input[type=text]{display:block;font:500 14px system-ui;color:var(--fg);width:100%;min-width:0;max-width:100%;min-height:38px;padding:7px;background:#1a221e;border:1px solid #394c41;border-radius:9px;text-overflow:ellipsis;margin-top:4px}
+#fullPanel :is(select,input):focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+#fullPanel .fullRow{display:flex;align-items:end;gap:9px;justify-content:space-between;margin:9px 0}
+#fullPanel .fullRow label{flex:1}
+#fullPanel .fullHeading{align-items:center}
+#fullPanel .fullCheck,#fullPanel .fullTint{display:flex;align-items:flex-start;gap:8px;cursor:pointer}
+#fullPanel .fullCheck{margin:12px 0;line-height:1.45;color:#d5e4da}
+#fullPanel input{accent-color:var(--mint)}
+#fullRights{flex:none;width:18px;height:18px;margin:0}
+.fullTabs{display:flex;gap:5px;margin:12px 0 8px}
+#fullPanel .fullTabs button{flex:1;background:#19201c;color:#a7b4ab;min-height:34px}
+#fullPanel .fullTabs button[aria-pressed=true]{background:#244336;color:var(--mint);box-shadow:inset 0 0 0 1px #538a6e}
+#fullMap{margin:auto;width:min(100%,calc(264px * var(--photo-ratio)));aspect-ratio:var(--photo-ratio);position:relative;touch-action:none;user-select:none;cursor:crosshair;background:#1a241b;border-radius:8px;box-shadow:0 0 0 1px #37463d}
+#fullImage{width:100%;height:100%;object-fit:contain;border-radius:inherit;pointer-events:none}
+#fullPanel #fullMap button{position:absolute;display:block;min-height:0;min-width:0;border-radius:25%;padding:0;touch-action:none;cursor:grab;box-shadow:0 0 0 1.5px #e2eee7,0 0 0 3px #141b1788;background:#ddffed19}
+#fullPanel #fullMap button[aria-pressed=true]{z-index:2;background:#99fbc732;box-shadow:0 0 0 2px #8df7ba,0 0 0 3px #163a25}
+#fullMap button span{position:absolute;top:-6px;left:-15px;background:#17211a;color:#fff;border:1px solid #d0ded5;font-size:11px;width:17px;height:17px;border-radius:50%}
+#fullMap button[aria-pressed=true] span{background:var(--mint);color:#173424}
+#fullPanel .fullPair,.fullVoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#fullPanel input[type=range]{display:block;width:100%;height:27px;cursor:pointer}
+#fullPanel .fullSizes{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:10px}
+#fullPanel .fullSlot .fullRow button{background:none;padding-inline:2px;min-height:33px}
+#fullPanel .fullSlot .fullRow{align-items:center;margin:6px 0}
+#fullPanel .fullTint{align-items:center}
+#fullPanel input[type=color]{height:31px;width:48px}
+#fullPanel #fullActivate{background:var(--mint);color:#143626}
+#fullPanel #fullStatus{color:var(--mint);overflow-wrap:anywhere}
+#fullPanel #fullStatus.fullError{color:#ffbcaa}
+#fullSpeaker{display:block;position:absolute;z-index:3;left:15px;bottom:15px;border-radius:12px;padding:7px 11px;background:#11271de6;color:var(--mint);font:600 13px system-ui;max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#fullSceneBar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 12px;background:#1a2821;border:1px solid #40574a;border-radius:12px;padding:7px 12px}
+#fullSceneBar strong{font:550 14px system-ui;overflow-wrap:anywhere}
+#fullSceneBar button{min-height:32px}
+.fullVoices{margin:8px 0}
+.fullVoices label select{margin-top:4px}
+@media(max-width:720px){
+  #fullPanel select,#fullPanel input[type=text]{font-size:16px}
+  #fullPanel button{min-height:42px}
+  #fullPanel .fullSlot .fullRow button{min-height:39px}
+  #fullBody{margin-left:0}
+  #fullSpeaker{font-size:11px;bottom:8px;left:8px;max-width:27%;padding:6px}
+}

@@ -54,3 +54,11 @@
 !/static/world.js
 !/voice.py
 !/weather.py
+!/accounts.py
+!/catalog.py
+!/GATEWAY.md
+!/body.py
+!/dialogue.py
+!/static/ensemble.css
+!/static/ensemble.js
+!/static/fullframe.js

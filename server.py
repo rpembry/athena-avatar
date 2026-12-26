@@ -1,4 +1,4 @@
-"""Standalone local avatar. Only the browser assets and turn socket are served."""
+"""Private studio endpoint for a trusted authenticating gateway over a Unix socket."""
 
 import os
 
@@ -9,6 +9,9 @@ import argparse
 import asyncio
 import json
 import logging
+import re
+import hashlib
+import accounts, catalog
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,14 +27,68 @@ from voice import MODEL, ROLES, VOICE, Voice, VoiceError
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "static"
-LEDGER = ROOT / "data" / "usage.jsonl"
-FILES = {
-    "/" + p.relative_to(ASSETS).as_posix(): p
-    for p in ASSETS.rglob("*")
-    if p.is_file()
-    and p.suffix in (".html", ".css", ".js", ".png", ".jpg", ".svg", ".bin")
-}
+# Only the reviewed starter pack and application assets belong in the browser.
+STARTER = {
+    "ensemble.js",
+    "ensemble.css",
+    "fullframe.js",
+    "back.jpg",
+    "everyday.png",
+    "strategist.png",
+    "pilot.png",
+    "cartographer.png",
+    "neck.png",
+    "necklace.png",
+    "hats.png",
+    "window.png",
+    "space.png",
+    "library.png",
+    "mark.svg",
+    "style.css",
+    "avatar.css",
+    "appearances.css",
+    "preferences.css",
+    "photos.css",
+    "preferences.js",
+    "photos.js",
+    "appearances.js",
+    "world.js",
+    "studio.js",
+    "input.js",
+} | {f"gestures/{i}.bin" for i in range(6)}
+FILES = {"/" + name: ASSETS / name for name in STARTER}
 FILES["/"] = ASSETS / "index.html"
+FILES["/demo/"] = FILES["/"]
+
+
+def revision():
+    files = [
+        f
+        for pattern in (
+            "*.py",
+            "static/*.js",
+            "static/*.css",
+            "static/*.html",
+            "fitting/*.py",
+        )
+        for f in ROOT.glob(pattern)
+    ]
+    digest = hashlib.sha256()
+    for f in sorted(files):
+        digest.update(
+            f.relative_to(ROOT).as_posix().encode() + b"\x00" + f.read_bytes()
+        )
+    return digest.hexdigest()
+
+
+REVISION = revision()
+
+
+def ledger():
+    account = accounts.current()
+    return account.root / "data" / "usage.jsonl"
+
+
 SERVICE = web.AppKey("service", dict)
 TIMEOUT = 12
 
@@ -43,8 +100,8 @@ def total():
     seen = set()
     completed_turns = set()
     gaps = 0
-    if LEDGER.exists():
-        for line in LEDGER.read_text(encoding="utf-8").splitlines():
+    if not accounts.current().demo and ledger().exists():
+        for line in ledger().read_text(encoding="utf-8").splitlines():
             try:
                 ev = json.loads(line)
                 key = ev["request_id"]
@@ -67,19 +124,102 @@ def total():
     )
 
 
-import home, library, profiles, atelier, direction, commands, ears
+import home, library, profiles, atelier, direction, commands, ears, body, dialogue
+
+
+async def changed(service, *, personal=None, exclude=None):
+    # Clients re-read their own authorized lists. Never broadcast names,
+    # identifiers, private selections or visibility decisions.
+    peers = [
+        s
+        for s in tuple(service["sessions"])
+        if s is not exclude
+        and not s.account.demo
+        and (personal is None or s.account.key == personal)
+    ]
+    await asyncio.gather(
+        *(s.send("catalog_changed") for s in peers), return_exceptions=True
+    )
 
 
 class Session(direction.Director):
     def __init__(self, ws, service):
+        self.account = accounts.current()
         self.setup()
         self.ws = ws
         self.service = service
-        self.voice = Voice(self.emit, LEDGER)
+        self.voice = Voice(self.emit, ledger())
+        self.cast = self.ensemble = self._scene_key = None
+        self.voices = {}
+        self.previous, self.streak = None, 0
         self.task = None
         self.turn = 0
         self.aborted = False
         self.closing = False
+
+    async def close_speakers(self):
+        for session in set([self.voice, *self.voices.values()]):
+            await session.close()
+        self.voices.clear()
+        self.cast = self._scene_key = self.previous = None
+        self.streak = 0
+        self.history = []
+
+    async def select_speaker(self, mode, value):
+        scene = self.ensemble
+        # Recheck the authorized assets after transcription and before any
+        # inference. A removed look cannot use an already-warm renderer.
+        if scene:
+            scene = body.validate(scene)
+        tag = (
+            (scene["photo"], tuple((s["name"], s["profile"]) for s in scene["slots"]))
+            if scene
+            else None
+        )
+        if tag != self._scene_key:
+            await self.close_speakers()
+            self._scene_key = tag
+            if not tag:
+                self.voice = Voice(self.emit, ledger())
+        if not scene:
+            return
+        seats = scene["slots"]
+        names = [s["name"] for s in seats]
+        text = self.local_transcript if mode == "audio" else value
+        # The free test recording consistently alternates. Live conversation
+        # also uses direct address, context and bounded variation.
+        if mode == "sample":
+            slot = (
+                (1 - self.previous)
+                if len(seats) == 2 and self.previous is not None
+                else 0
+            )
+        else:
+            slot = dialogue.pick(names, text, self.previous, self.streak)
+        self.profile = seats[slot]["profile"]
+        choice = home.settings(profiles.character_for(self.profile))[
+            "voice" + str(slot + 1)
+        ]
+        session = self.voices.get(slot)
+        if not session or session.voice != choice:
+            if session:
+                await session.close()
+            session = self.voices[slot] = Voice(self.emit, ledger(), voice=choice)
+        self.voice = session
+        self.voice.prepare_turn()
+        self.cast = dict(names=names, slot=slot)
+        self.streak = self.streak + 1 if slot == self.previous else 1
+        self.previous = slot
+        self.selected = ""
+        self.appearance = {"role": "everyday"}
+        if seats[slot].get("wardrobe"):
+            self.appearance["outfit_id"] = seats[slot]["wardrobe"]
+        await self.send(
+            "speaker",
+            slot=slot,
+            name=names[slot],
+            voice="Recorded sample" if mode == "sample" else choice,
+        )
 
     async def send(self, event_type, **fields):
         if not self.closing and not self.ws.closed:
@@ -229,6 +369,26 @@ class Session(direction.Director):
                 note="I couldn't hear that clearly. Please try again.",
             )
             return True
+        account = accounts.current()
+        if account.demo:
+            await self.demo_input(text)
+            return True
+        # No tool call, typed message, selected file or replayed transcript
+        # can apply a visibility change. The user is determined by the gateway.
+        if mode == "audio":
+            result = catalog.spoken(text)
+            if result:
+                await self.send("control", **result)
+                if result.get("changed"):
+                    await changed(self.service, personal=account.key, exclude=self)
+                return True
+        elif re.search(r"\b(?:hide|unhide|un hide|reveal|show again)\b", text, re.I):
+            await self.send(
+                "control",
+                action="info",
+                note="Please ask aloud to change item visibility.",
+            )
+            return True
         settings = home.settings(profiles.character_for(self.profile))
         command = commands.control(text, self.proposal, settings["changes"])
         if not command:
@@ -236,7 +396,7 @@ class Session(direction.Director):
         await self.send("control", **command)
         # Only the generic confirmation script enters the normal voice channel.
         # Local-only corrections and all authorizations remain in the studio.
-        if mode == "audio" and command["action"] == "draft":
+        if account.paid and mode == "audio" and command["action"] == "draft":
             self.spoken_control = (
                 "I have your "
                 + command["kind"]
@@ -244,6 +404,56 @@ class Session(direction.Director):
             )
             return False
         return True
+
+    async def demo_input(self, text):
+        # Local-only catalogue. No history, model instructions or remote calls.
+        options = {
+            "role": {
+                "everyday": "everyday",
+                "astronaut": "astronaut",
+                "pilot": "astronaut",
+                "strategist": "strategist",
+                "cartographer": "cartographer",
+            },
+            "scene": {
+                "library": "library",
+                "space": "space",
+                "observatory": "space",
+                "window": "window",
+            },
+            "weather": {
+                "sunny": "clear",
+                "clear": "clear",
+                "snow": "snow",
+                "rain": "rain",
+                "storm": "storm",
+                "fog": "fog",
+            },
+            "time_of_day": {"sunset": "sunset", "day": "day", "night": "night"},
+            "hat": {
+                "beret": "beret",
+                "tiara": "crown",
+                "fedora": "fedora",
+                "cowboy": "cowboy",
+                "no hat": "none",
+            },
+            "necklace": {"pearls": "pearls", "pendant": "pendant", "no necklace": "none"},
+        }
+        patch = {}
+        for field, choices in options.items():
+            for word, value in choices.items():
+                if re.search(r"\b" + word + r"\b", text, re.I):
+                    patch[field] = value
+                    break
+        note = "Try a role, a hat or a weather effect. Preview plays the sample voice."
+        if patch:
+            changed = await self.change_look(patch)
+            note = (
+                "Demo look updated."
+                if changed.get("ok")
+                else "I couldn't apply that demo look."
+            )
+        await self.send("control", action="info", note=note)
 
     async def run(self, mode, value, role):
         self.samples = 0
@@ -255,18 +465,31 @@ class Session(direction.Director):
                 return
             if await self.studio_input(mode, value):
                 return
+            account = accounts.current()
+            if mode != "sample" and not account.paid:
+                await self.send(
+                    "control",
+                    action="info",
+                    note="Live provider calls are off for this account.",
+                )
+                return
+            await self.select_speaker(mode, value)
+            if self.aborted:
+                return
             self.renderer = self.service["animator"]
             if self.profile != "avatar":
-                if self.service.get("alt_id") != self.profile:
+                folder = profiles.data_dir(self.profile)
+                cache_key = (account.key, self.profile)
+                renderers = self.service["alternates"]
+                fitted = renderers.pop(cache_key, None)
+                if fitted is None:
+                    while len(renderers) >= 2:
+                        del renderers[next(iter(renderers))]
                     fitted = await asyncio.get_running_loop().run_in_executor(
-                        self.service["pool"],
-                        Renderer,
-                        profiles.data_dir(self.profile),
-                        self.service["models"],
+                        self.service["pool"], Renderer, folder, self.service["models"]
                     )
-                    self.service["alt_id"] = self.profile
-                    self.service["alternate"] = fitted
-                self.renderer = self.service["alternate"]
+                profiles.data_dir(self.profile)
+                renderers[cache_key] = self.renderer = fitted
             async with asyncio.TaskGroup() as g:
                 self.workers = [
                     g.create_task(self.produce(mode, value, role)),
@@ -340,8 +563,8 @@ class Session(direction.Director):
                 return
             await self.stop(int(msg.get("ms", 0)))
             if kind == "reset":
-                await self.voice.close()
-                self.voice = Voice(self.emit, LEDGER)
+                await self.close_speakers()
+                self.voice = Voice(self.emit, ledger())
                 self.history = []
             await self.send("reset" if kind == "reset" else "stopped", totals=total())
             return
@@ -368,15 +591,34 @@ class Session(direction.Director):
             )
             await self.send("end", cancelled=True)
             return
-        self.profile = str(msg.get("profile", "avatar"))
+        self.ensemble = None
+        if msg.get("ensemble") is not None:
+            if kind not in ("sample", "text", "audio") or self.account.demo:
+                raise ValueError("This scene cannot run here.")
+            self.ensemble = body.validate(msg["ensemble"])
+        self.profile = (
+            str(msg.get("profile", "avatar"))
+            if not self.ensemble
+            else self.ensemble["slots"][0]["profile"]
+        )
+        if accounts.current().demo and (
+            self.profile != "avatar" or msg.get("photo") or kind == "event"
+        ):
+            raise ValueError("Unavailable during a demo.")
         profiles.data_dir(self.profile)
-        self.selected = str(msg.get("photo", ""))[:36]
+        self.selected = "" if self.ensemble else str(msg.get("photo", ""))[:36]
         if self.selected:
             library.get(self.selected)
         self.proposal = msg.get("proposal")
         self.appearance = msg.get("appearance", {})
         if not isinstance(self.appearance, dict):
             raise ValueError()
+        for field, expected in (("scene_id", "scene"), ("outfit_id", "outfit")):
+            if self.appearance.get(field) and (
+                accounts.current().demo
+                or library.get(self.appearance[field])["type"] != expected
+            ):
+                raise ValueError("Unknown item.")
         self.fresh = msg.get("new") is True
         self.autofile = msg.get("autofile") is True
         self.displayed = msg.get("displayed") is True
@@ -415,7 +657,7 @@ class Session(direction.Director):
         self.closing = True
         if self.task and not self.task.done():
             await self.stop(0)
-        await self.voice.close()
+        await self.close_speakers()
 
 
 async def serve(request):
@@ -423,6 +665,8 @@ async def serve(request):
     if request.headers.get("Host") != service["host"]:
         raise web.HTTPForbidden()
     route = request.path
+    if route == "/who":
+        return web.json_response({"ok": True, "revision": REVISION})
     if route == "/live":
         if request.headers.get("Origin") != "http://" + service["host"]:
             raise web.HTTPForbidden()
@@ -441,7 +685,7 @@ async def serve(request):
                         if not isinstance(data, dict):
                             raise ValueError()
                         await session.message(data)
-                    except (TypeError, KeyError, ValueError, OverflowError):
+                    except (TypeError, KeyError, ValueError, OSError, OverflowError):
                         await session.send(
                             "error",
                             text="Could not read the message. Please try again.",
@@ -466,23 +710,32 @@ async def serve(request):
                 model=MODEL,
                 ready=True,
                 rendering=service["active"] is not None,
+                revision=REVISION,
             )
         )
     if route not in FILES:
         raise web.HTTPNotFound()
-    return web.FileResponse(
-        FILES[route],
-        headers={
-            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            + "connect-src 'self' ws://"
-            + service["host"]
-            + "; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-            "Cache-Control": "no-cache",
-            "X-Content-Type-Options": "nosniff",
-            "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
-            "Referrer-Policy": "no-referrer",
-        },
-    )
+    headers = {
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "connect-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
+        "Referrer-Policy": "no-referrer",
+    }
+    if route in ("/", "/demo/"):
+        user = accounts.current()
+        mode = "demo" if user.demo else ("owner" if user.legacy else "user")
+        tags = (
+            f'<base href="/s/{user.token}/">'
+            f'<meta name="studio-scope" content="{user.token}">'
+            f'<meta name="studio-mode" content="{mode}">'
+            f'<meta name="studio-revision" content="{REVISION}">'
+            f'<meta name="studio-admin" content="{"yes" if user.admin else "no"}">'
+        )
+        html = FILES[route].read_text().replace("<head>", "<head>" + tags, 1)
+        return web.Response(text=html, content_type="text/html", headers=headers)
+    return web.FileResponse(FILES[route], headers=headers)
 
 
 async def shutdown(app):
@@ -498,7 +751,7 @@ async def shutdown(app):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=setting("port", 8766))
+    parser.add_argument("--port", type=int, default=setting("port", 8766), help="Logical gateway Host port. The application listens only on the private Unix socket.")
     port = parser.parse_args().port
     data = ROOT / "data"
     models = workdir() / "models" / "ditto_onnx"
@@ -513,6 +766,7 @@ def main():
     required.extend(ASSETS / "gestures" / f"{i}.bin" for i in range(6))
     if not all(path.is_file() for path in required):
         raise SystemExit("Neural assets are missing. Read ASSETS.md or run preview.py.")
+    accounts.configure()
     speech = Speech(data, models)
     pool = ThreadPoolExecutor(max_workers=1)
     model = pool.submit(Renderer, data, models).result()
@@ -521,6 +775,73 @@ def main():
         sample = w.readframes(w.getnframes())
     host = f"127.0.0.1:{port}"
 
+    app = studio(host, model, models, pool, speech, sample)
+    web.run_app(app, path=str(accounts.SOCKET), access_log=None, print=None)
+
+
+async def scoped(request, handler):
+    site = request.path
+    if len(request.headers.getall("X-Studio-Principal", [])) != 1:
+        raise web.HTTPForbidden()
+    if len(request.headers.getall("X-Studio-Scope", [])) > 1:
+        raise web.HTTPForbidden()
+    token = request.headers.get("X-Studio-Scope")
+    if (token is None) != (site in ("/", "/demo/", "/health")):
+        raise web.HTTPForbidden()
+    user = accounts.resolve(
+        request.headers.get("X-Studio-Principal"), token, demo=site == "/demo/"
+    )
+    if user is None:
+        raise web.HTTPForbidden()
+    with accounts.scope(user):
+        if user.demo:
+            if request.method not in ("GET", "HEAD"):
+                raise web.HTTPForbidden()
+            if site == "/library":
+                return web.json_response({"photos": []})
+            if site == "/profiles":
+                return web.json_response(
+                    {"profiles": [], "backends": [], "worker": False}
+                )
+            if (
+                site not in FILES
+                and site
+                not in {
+                    "/live",
+                    "/who",
+                    "/api/weather",
+                    "/api/settings",
+                    "/api/models",
+                    "/api/vault",
+                    "/api/cost",
+                    "/design/totals",
+                }
+                and not site.startswith("/matte/base/")
+            ):
+                raise web.HTTPNotFound()
+            if request.query.get("profile", "avatar") != "avatar":
+                raise web.HTTPNotFound()
+        if not user.paid and site in ("/design", "/api/analyze"):
+            raise web.HTTPForbidden()
+        if (
+            not user.paid
+            and site.startswith("/profiles")
+            and request.method == "POST"
+            and (
+                request.query.get("backend") == "modal"
+                or "X-Modal-Consent" in request.headers
+            )
+        ):
+            raise web.HTTPForbidden()
+        result = await handler(request)
+        if site in ("/catalog/promote", "/catalog/withdraw") and result.status == 200:
+            await changed(request.app[SERVICE])
+        if site == "/api/weather" and result.status == 200 and not user.demo:
+            request.app[SERVICE]["weather_by_scope"][user.key] = json.loads(result.text)
+        return result
+
+
+def studio(host, model, models, pool, speech, sample):
     @web.middleware
     async def private(request, handler):
         if request.host != host or (
@@ -534,9 +855,7 @@ def main():
         ):
             raise web.HTTPForbidden()
         try:
-            result = await handler(request)
-            if request.path == "/api/weather" and result.status == 200:
-                app[SERVICE]["weather"] = json.loads(result.text)
+            result = await scoped(request, handler)
             if not result.prepared:
                 result.headers["X-Content-Type-Options"] = "nosniff"
                 result.headers["Cross-Origin-Resource-Policy"] = "same-origin"
@@ -555,12 +874,16 @@ def main():
             )
 
     app = web.Application(client_max_size=13 * 1024**2, middlewares=[private])
+    body.install(app, host)
+    catalog.install(app, host)
     profiles.install(app, host)
     library.install(app, host)
     home.install(app, host)
     atelier.install(app, host)
     app[SERVICE] = dict(
-        host=f"127.0.0.1:{port}",
+        host=host,
+        weather_by_scope={},
+        alternates={},
         pool=pool,
         acoustic=ThreadPoolExecutor(max_workers=1),
         animator=model,
@@ -572,7 +895,7 @@ def main():
     )
     app.router.add_get("/{name:.*}", serve)
     app.on_shutdown.append(shutdown)
-    web.run_app(app, host="127.0.0.1", port=port, access_log=None, print=None)
+    return app
 
 
 if __name__ == "__main__":

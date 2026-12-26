@@ -16,13 +16,17 @@
     <script defer src="appearances.js"></script>
     <script defer src="world.js"></script>
     <script defer src="studio.js"></script>
+    <link rel="stylesheet" href="ensemble.css">
+    <script defer src="ensemble.js"></script>
+    <script defer src="fullframe.js"></script>
   </head>
-  <body>
+  <body hidden>
     <main>
       <header>
         <div class="brand"><img width="32" height="32" src="mark.svg" alt="" />Avatar <small class="edition" id="identity">Avatar studio</small></div>
         <div class="headtools">
-          <button class="quiet" id="preview" disabled title="Render a sample with the configured recording. No API charge.">
+          <button type="button" id="demoMode" class="quiet" title="Open a clean demo in a new tab" hidden>Demo</button>
+          <button class="quiet" id="preview" aria-label="Preview" disabled title="Render a sample with the configured recording. No API charge.">
             <svg viewBox="0 0 24 24"><path d="M7 4l12 8L7 20Z" fill="currentColor"/></svg>
             <span>Preview</span>
           </button>
@@ -59,6 +63,10 @@
           </button>
         </div>
       </header>
+      <div id="demoBanner" hidden>
+        <strong>Demo mode</strong>
+        <span>Try a role or change the weather. This tab uses local commands and saves nothing.</span>
+      </div>
       <div class="layout">
         <section id="studio" aria-label="Live conversation">
           <div class="screen">
@@ -70,7 +78,7 @@
               aria-label="Animated conversational avatar"
             ></canvas>
             <div id="garments" hidden></div>
-            <button type="button" id="wx" title="Weather &amp; ZIP code" aria-label="Weather and ZIP code"><span id="wxMode" hidden>Simulated</span><span id="wxTemp">Weather</span><span id="wxPlace">Local weather</span></button>
+            <button type="button" id="wx" title="Weather &amp; ZIP code" aria-label="Weather and ZIP code"><span id="wxMode" hidden>Simulated</span><span id="wxTemp">Weather</span><span id="wxPlace"></span></button>
             <div class="indicator"><i></i><span id="status" role="status">Getting ready</span></div>
             <div id="floating">
               <button id="sound" class="circle" aria-label="Mute reply" title="Mute reply">
@@ -241,7 +249,7 @@
     <dialog id="weatherDialog">
       <form method="dialog"><button class="wxClose" aria-label="Close">×</button></form>
       <h2>Weather window</h2><p id="wxCurrent"></p><button type="button" id="restoreWeather" hidden>Return to live weather</button><p id="wxReading"></p>
-      <form id="zipForm"><label>U.S. ZIP code<input id="zip" name="zip" value="" inputmode="numeric" pattern="[0-9]{5}" required maxlength="5"></label><button>Save</button></form>
+      <form id="zipForm"><label>U.S. ZIP code<input id="zip" name="zip" value="" autocomplete="off" inputmode="numeric" pattern="[0-9]{5}" required maxlength="5"></label><button>Save</button></form>
       <p id="wxStatus"></p><small>Illustrated view using local conditions. Updated every 10 minutes. <a id="wxSource" target="_blank" rel="noreferrer"></a></small>
     </dialog>
     <div id="toast" role="status" hidden></div>

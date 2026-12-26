@@ -177,3 +177,14 @@
   #photos :is(input:not([type=checkbox]),select,textarea), #photos .ph-filter :is(input,select) { font-size: 16px; }
   #photos .ph-btn { min-height: 43px; }
 }
+
+#photos .ph-admin {margin:12px 0;padding:12px 0;border-block:1px solid var(--line);z-index:auto}
+#photos .ph-admin summary {justify-content:flex-start;color:var(--mint);font-weight:550}
+#photos .ph-admin summary::before {content:'+';font-size:16px}
+#photos .ph-admin[open] summary::before {content:'−'}
+#photos .ph-admin p {font-size:13px;margin-top:9px}
+#photos .ph-admin .ph-field {display:grid;gap:4px;font-size:12px;color:var(--soft);margin-top:10px}
+#photos .ph-admin .ph-row {font-size:13px;flex-wrap:nowrap;align-items:flex-start;margin-top:12px}
+#photos .ph-admin input[type=checkbox] {accent-color:var(--mint);flex:none;width:18px;height:18px}
+#photos .ph-admin .ph-btn {margin-top:10px;width:100%}
+#photos .ph-catalog-preview {display:block;width:100%;max-height:165px;margin-top:8px;object-fit:contain}

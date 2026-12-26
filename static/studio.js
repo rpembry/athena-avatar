@@ -105,6 +105,11 @@ function state(next) {
       : 'You can interrupt or pick another role.',
     stopping: barging ? 'Listening. Keep speaking.' : 'Finishing the turn…',
   }[next];
+  if (demoMode) {
+    if (idle) $('tip').textContent = 'Try “Wear the astronaut suit” or “Make it snow.”';
+    if (recording && !call) $('tip').textContent = 'Send to the local recognizer or cancel with Esc.';
+    if (next === 'waiting') $('tip').textContent = turn?.sample ? 'Playing the recorded preview…' : 'Checking your local command…';
+  }
   refreshInput();
 }
 function refreshInput() {
@@ -115,6 +120,7 @@ function refreshInput() {
     !['idle', 'speaking', 'waiting'].includes(phase);
 }
 function panel(name) {
+  if (demoMode && name === 'photos') return;
   tab = name;
   $('ward').setAttribute('aria-pressed', name === 'ward');
   $('chat').setAttribute('aria-pressed', name === 'chat');
@@ -122,7 +128,7 @@ function panel(name) {
   $('thread').hidden = name !== 'chat';
   $('photos').hidden=name!=='photos';
   $('photosTab').setAttribute('aria-pressed', name==='photos');
-  if(name==='photos'||name==='ward')window.gallery?.review();
+  if(!demoMode && (name==='photos'||name==='ward'))window.gallery?.review();
   $('history').scrollTop = $('history').scrollHeight;
 }
 $('photosTab').onclick=()=>panel('photos');
@@ -138,7 +144,7 @@ for (const [i, [key, name, desc, file, pos]] of looks.entries()) {
   const url = file + '.png';
   if (i) {
     const img = new Image();
-    img.src = url;
+    img.src = studioPath(url);
     img.alt = '';
     img.className = 'outfit';
     $('garments').appendChild(img);
@@ -152,7 +158,7 @@ for (const [i, [key, name, desc, file, pos]] of looks.entries()) {
     '</strong><small>' +
     desc +
     '</small></div><svg viewBox="0 0 24 24"><path d="m4 12 5 5 11-11" stroke-width="2.6"/></svg>';
-  b.querySelector('.thumb').style.backgroundImage = 'url(' + url + ')';
+  b.querySelector('.thumb').style.backgroundImage = 'url(' + studioPath(url) + ')';
   b.querySelector('.thumb').style.backgroundPosition = pos;
   b.onclick = () => choose(i);
   buttons.push(b);
@@ -187,7 +193,7 @@ function totals(t) {
 }
 function image(url) {
   const img = new Image();
-  img.src = url;
+  img.src = studioPath(url);
   return img.decode().then(() => img);
 }
 async function load() {
@@ -196,7 +202,7 @@ async function load() {
   // Store compressed idle frames. Decode only the ones being shown.
   await Promise.all(clothes.filter(Boolean).map((img) => img.decode()));
   async function motion(i){
-    const data=await (await fetch('gestures/'+i+'.bin')).arrayBuffer();
+    const data=await (await fetch(studioPath('gestures/'+i+'.bin'))).arrayBuffer();
     const view=new DataView(data), frames=[];
     for(let pos=0;pos<data.byteLength;){
       const n=view.getUint32(pos,true);
@@ -282,16 +288,6 @@ function subtitle(text) {
 }
 function showWords(t, seconds) {
   if (!t.text?.trim()) return;
-  if(t.sample){
-    const part=seconds<1.57?0:seconds<3.44?1:2;
-    if(t.part!==part){
-      const lines=['Hello.', 'Choose a role', 'to get started.'];
-      subtitle(lines[part]);
-      answer.textContent=lines.slice(0,part+1).join(' ');
-      t.part=part;
-    }
-    return;
-  }
   // The Realtime API streams text ahead of the wave. Only display enough
   // words for the audio that has reached the speakers.
   const words = t.text.trim().split(/\s+/);
@@ -347,6 +343,18 @@ function schedule(t) {
       return;
     }
     idleEpoch++;
+    // A single gain per turn avoids pumping when the two voices trade places.
+    t.gain = 1;
+    if (t.paired && !t.sample) {
+      let energy=0,count=0;
+      for (const {samples} of t.ready.values()) {
+        for (const pcm of samples) {
+          const v=pcm/32768;
+          if (Math.abs(v)>.005) {energy+=v*v;count++;}
+        }
+      }
+      if (count>1200) t.gain=Math.max(.55,Math.min(1.8,.11/Math.sqrt(energy/count)));
+    }
     t.start = ac.currentTime + 0.075;
     t.until = t.start;
     state('speaking');
@@ -356,7 +364,11 @@ function schedule(t) {
     t.ready.delete(t.next++);
     const buf = ac.createBuffer(1, frame.samples.length, 24000);
     const data = buf.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = frame.samples[i] / 32768;
+    for (let i = 0; i < data.length; i++) {
+      const v=frame.samples[i]*t.gain/32768;
+      data[i]=t.paired && !t.sample && Math.abs(v)>.88 ?
+        Math.sign(v)*(.88+.12*Math.tanh((Math.abs(v)-.88)/.12)) : v;
+    }
     const node = ac.createBufferSource();
     node.buffer = buf;
     node.connect(volume);
@@ -405,6 +417,7 @@ async function receivePacket(bytes) {
   schedule(t);
 }
 function clearPlayback() {
+  window.ensemble?.speaker(null);
   if (!turn) return 0;
   const t = turn;
   turn = null;
@@ -450,6 +463,11 @@ function interrupt(action = null, reset = false) {
 }
 function send(mode, data) {
   if (!online || !loaded) return;
+  if (window.ensemble?.previewing()) {
+    if (mic) endMic();
+    alertUser('Choose Use scene or exit the preview before speaking.');
+    return;
+  }
   alertUser();
   if (!['idle', 'listening'].includes(phase)) return;
   const role = looks[selected];
@@ -480,6 +498,8 @@ function send(mode, data) {
   if (mode === 'text') obj.text = data;
   if (mode === 'audio') obj.pcm = data;
   Object.assign(obj,window.studio.context(mode));
+  const cast = window.ensemble?.context();
+  if (cast) {obj.ensemble = cast;turn.paired=cast.slots.length===2;}
   if (turn.proposal) {
     const {kind,code,generated,backend}=turn.proposal;
     obj.proposal={kind,code,generated,backend};
@@ -488,7 +508,8 @@ function send(mode, data) {
   socket.send(JSON.stringify(obj));
 }
 function connect() {
-  const ws = new WebSocket((location.protocol==='https:'?'wss://':'ws://') + location.host + '/live');
+  if (leaving) return;
+  const ws = new WebSocket((location.protocol==='https:'?'wss://':'ws://') + location.host + studioPath('/live'));
   socket = ws;
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (e) => {
@@ -501,7 +522,11 @@ function connect() {
     if (m.type === 'ready') {
       online = true;
       totals(m.totals);
-      if (loaded) { state('idle'); window.gallery?.review(); }
+      if (loaded) { state('idle'); if (!demoMode) window.gallery?.review(); }
+      return;
+    }
+    if (m.type === 'catalog_changed') {
+      if (!demoMode && loaded) window.gallery.review(true);
       return;
     }
     if (m.type === 'usage') {
@@ -540,9 +565,16 @@ function connect() {
     }
     if (['saved','photo','look'].includes(m.type)) {window.studio.message(m);return;}
     if (!turn || m.turn !== turn.id) return;
+    if (m.type === 'speaker') {
+      if (window.ensemble?.speaker(m.slot, m.name, m.voice)) {
+        answer.previousElementSibling.textContent = m.name + (turn.sample ? ' · Preview' : '');
+      }
+      return;
+    }
     if (m.type === 'control') {
       answer.textContent = m.note;
       window.makeover.control(m, turn.proposal);
+      if (m.action === 'visibility' && !demoMode && m.changed) window.gallery.visibilityChanged(m);
       return;
     }
     if (m.type === 'transcript') turn.text = m.text;
@@ -677,7 +709,7 @@ async function beginMic(handsFree) {
   state('permission');
   try {
     await ensureAudio();
-    if (!worklet) worklet = ac.audioWorklet.addModule('input.js');
+    if (!worklet) worklet = ac.audioWorklet.addModule(studioPath('input.js'));
     await worklet;
     if (seq !== micEpoch) return;
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -814,25 +846,79 @@ document.addEventListener('keydown', (e) => {
     else if (turn) interrupt();
   }
   if (e.target.tagName === 'INPUT' || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
-  if (/^[1-4]$/.test(e.key)) choose(+e.key - 1);
+  if (!window.ensemble?.context() && /^[1-4]$/.test(e.key)) choose(+e.key - 1);
 });
 let leaving = false;
-window.addEventListener('pagehide', () => {
+function leavePage() {
   leaving = true;
+  document.body.hidden = true;
   releaseMic();
   clearPlayback();
   socket?.close();
-});
-window.addEventListener('pageshow', (e) => {
+}
+window.addEventListener('pagehide', leavePage);
+window.addEventListener('pageshow', e => {
   if (e.persisted) location.reload();
 });
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && loaded) window.gallery?.review();
-  if (document.hidden && (call || mic || phase === 'permission')) {
-    endMic();
-    alertUser('The microphone was turned off when you left this tab.');
+let visibilityEpoch = 0;
+document.addEventListener('visibilitychange', async () => {
+  const epoch = ++visibilityEpoch;
+  document.body.hidden = true;
+  if (document.hidden) {
+    if (call || mic || turn || phase === 'permission') {
+      endMic();
+      alertUser('Playback and recording stopped when you left this tab.');
+    }
+    return;
+  }
+  // A browser can switch accounts while this tab is in the background.
+  // Keep its former contents covered until the server confirms this scope.
+  try {
+    const response = await fetch(studioPath('/who'), { cache: 'no-store', redirect: 'error' });
+    if (!response.ok || !(await response.json()).ok) throw Error('Session changed');
+    if (epoch !== visibilityEpoch || leaving) return;
+    if (loaded && !demoMode) await window.gallery.review(true);
+    if (epoch === visibilityEpoch && !leaving) document.body.hidden = false;
+  } catch {
+    if (epoch !== visibilityEpoch || leaving) return;
+    leavePage();
+    location.replace(demoMode ? '/demo/' : '/');
   }
 });
+function configureDemo() {
+  const button = $('demoMode');
+  button.hidden = false;
+  if (!demoMode) {
+    button.onclick = () => {
+      if (call || mic || turn || phase === 'permission') endMic();
+      window.open('/demo/', '_blank', 'noopener,noreferrer');
+    };
+    return;
+  }
+  document.documentElement.classList.add('demo');
+  document.title = 'Avatar · Demo';
+  button.textContent = 'Exit demo';
+  button.title = 'Return to your studio';
+  button.onclick = () => {
+    leavePage();
+    window.close();
+    setTimeout(() => location.replace('/'), 100);
+  };
+  $('identity').textContent = 'Demo';
+  $('demoBanner').hidden = false;
+  for (const id of ['spend','journal','preferences','photosTab','appearances','tailor','backLive','weatherDialog','privacy']) $(id).hidden = true;
+  document.querySelector('footer div').textContent = 'Local demo · Recorded sample voice';
+  document.querySelector('.example').textContent = 'Tap Preview to hear Avatar in the selected outfit.';
+  $('skyChoice').querySelector('[value=live]').remove();
+  $('wx').disabled = true;
+  $('wx').title = 'Simulated weather';
+  $('text').placeholder = 'Try a demo command…';
+}
+configureDemo();
+document.body.hidden = document.hidden;
 state('connecting');
-connect();
-load().catch(() => alertUser('The avatar assets did not finish loading. Reload this page.'));
+// The compositor and account controls are separate deferred scripts.
+document.addEventListener('DOMContentLoaded', () => {
+  connect();
+  load().catch(() => alertUser('The avatar assets did not finish loading. Reload this page.'));
+}, { once: true });

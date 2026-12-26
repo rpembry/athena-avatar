@@ -1,4 +1,4 @@
-"""Private local weather preferences and a small, shared current-conditions cache.
+"""Private local weather preferences and a small, account-specific conditions cache.
 
 The first choice is the nearest reporting NWS station. If it is too far away,
 incomplete or stale, use a clearly identified Open-Meteo model estimate.
@@ -18,10 +18,10 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+import accounts
 from deployment import setting
 
 DEFAULT_ZIP = setting("weather_zip", "")
-SETTINGS = Path(__file__).resolve().parent / "data" / "weather.json"
 # A preconfigured centroid avoids repeating the ZIP lookup.
 HOME = setting("weather_centroid", [])
 CACHE_SECONDS = 600
@@ -46,22 +46,28 @@ def _valid(code):
     return isinstance(code, str) and re.fullmatch(r"[0-9]{5}", code) is not None
 
 
+def _settings():
+    return accounts.current().root / "data" / "weather.json"
+
+
 def saved_zip():
+    if accounts.current().demo:
+        return ""
     try:
-        code = json.loads(SETTINGS.read_text(encoding="utf-8"))["zip"]
+        code = json.loads(_settings().read_text(encoding="utf-8"))["zip"]
         if _valid(code):
             return code
     except (ValueError, TypeError, KeyError, OSError):
         pass
-    return DEFAULT_ZIP
+    return DEFAULT_ZIP if accounts.current().legacy else ""
 
 
 def _write(code):
     # Persist the ZIP only, independently of session state and voice receipts.
-    with tempfile.NamedTemporaryFile("w", dir=SETTINGS.parent, delete=False) as temp:
+    with tempfile.NamedTemporaryFile("w", dir=_settings().parent, delete=False) as temp:
         json.dump({"zip": code}, temp)
     try:
-        os.replace(temp.name, SETTINGS)
+        os.replace(temp.name, _settings())
     finally:
         Path(temp.name).unlink(missing_ok=True)
 
@@ -119,7 +125,7 @@ async def _json(session, url, **params):
 
 
 async def _location(session, code):
-    if len(HOME) == 4 and HOME[0] == code:
+    if accounts.current().legacy and len(HOME) == 4 and HOME[0] == code:
         return HOME[1:]
     try:
         data = await _json(session, setting("zip_lookup_url", "https://api.zippopotam.us/us/") + code)
@@ -299,11 +305,18 @@ def _error(code, reason):
 
 async def get_weather(zipcode=None, save=False):
     """Return the configured US location, or preview and optionally save a new ZIP."""
+    account = accounts.current()
+    if account.demo:
+        # Entirely synthetic. Never resolve a location or touch weather history.
+        return dict(_error("", None), ok=True, simulated=True, stale=False,
+                    place="Demo", sky="clear", condition="Sunny", is_day=True,
+                    source="Simulated")
     code = saved_zip() if zipcode is None else zipcode
     if not _valid(code):
         return _error(saved_zip(), "Enter a five-digit US ZIP code.")
     async with _lock:
-        until, data = _cache.get(code, (0, None))
+        key = (account.key, code)
+        until, data = _cache.get(key, (0, None))
         failed = False
         if (
             not data
@@ -318,7 +331,7 @@ async def get_weather(zipcode=None, save=False):
                 data = fresh
                 if len(_cache) >= 16:
                     _cache.pop(next(iter(_cache)))
-                _cache[code] = (time.monotonic() + CACHE_SECONDS, data)
+                _cache[key] = (time.monotonic() + CACHE_SECONDS, data)
             except _BAD_RESPONSE:
                 failed = True
                 if not data or time.time() - data["timestamp"] > OFFLINE_LIMIT:

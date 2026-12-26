@@ -41,7 +41,7 @@ window.makeover=(()=>{
     const prior=engine(proposal?.backend);
     engines=items;
     if(!chosen){
-      try{chosen=localStorage.getItem('avatar.compute')||''}catch{}
+      try{chosen=studioPrefs.getItem('avatar.compute')||''}catch{}
       if(!engine(chosen)||chosen==='modal')chosen=defaultId;
     }
     populate($('compute'),chosen);
@@ -56,7 +56,7 @@ window.makeover=(()=>{
   function selectBackend(id){
     if(!enabled(engine(id)))throw Error(engine(id)?.message||'Compute unavailable. No change made.');
     chosen=id;
-    if(id!=='modal')try{localStorage.setItem('avatar.compute',id)}catch{}
+    if(id!=='modal')try{studioPrefs.setItem('avatar.compute',id)}catch{}
     $('compute').value=id;
     $('computeNote').textContent=engine(id).message+' Live speech playback stays on this device.';
     if(proposal?.kind==='fit')show({...proposal,backend:id,loaded:false,label:$('portraitName').value});
@@ -89,7 +89,7 @@ window.makeover=(()=>{
       $('phrase').textContent=enabled(compute)?'Say or type “'+(item.generated?'Please approve ':'I have permission, approve ')+(paid?'paid Modal fitting '+item.code:compute.label+' fitting')+'”':'Select an available backend.';
       $('portraitName').value=item.retry?.name||item.label||p.name.replace(/^Avatar appearance · /i,'').slice(0,48);
       $('portraitName').readOnly=!!item.retry;
-      $('proposalImage').src=p.url;
+      $('proposalImage').src=studioPath(p.url);
       $('proposalImage').decode().then(()=>{
         if(proposal===item){item.loaded=!!enabled(compute);$('approve').disabled=!item.loaded||(!item.generated&&!$('rights').checked)}
       }).catch(()=>{if(proposal===item){clear();status('Could not display the original. Reopen it in Photos.')}});
@@ -158,7 +158,7 @@ window.makeover=(()=>{
     }
     if(item.retry)path='/profiles/'+item.retry.id+'/retry?backend='+encodeURIComponent(item.backend);
     else{
-      const response=await fetch(photo.url);
+      const response=await fetch(studioPath(photo.url));
       if(!response.ok)throw Error('The original is unavailable. Reopen the portrait in Photos.');
       options.body=await response.blob();
       path='/profiles?'+new URLSearchParams({name,character:item.character,photo_id:photo.id,backend:item.backend});
@@ -304,7 +304,7 @@ window.makeover=(()=>{
       actions.append(button('Dismiss',()=>{dismissed.add(f.id);card.remove()}));
     }
     if(f.status==='ready'||f.photo_id){
-      const img=document.createElement('img');img.alt='';img.src=f.rest||'/library/'+f.photo_id+'/image';card.append(img);
+      const img=document.createElement('img');img.alt='';img.src=studioPath(f.rest||'/library/'+f.photo_id+'/image');card.append(img);
     }
     card.append(info,actions);return card;
   }
@@ -320,9 +320,9 @@ window.makeover=(()=>{
     if(key!==lastList){
       const guest=list.find(p=>p.id===id&&p.character!=='avatar');
       if(guest)choices.push(guest);
-      $('facePicker').replaceChildren(...choices.map(p=>new Option(p.name,p.id)));
+      $('facePicker').replaceChildren(...choices.map(p=>new Option(p.name+(p.shared?' · Shared':''),p.id)));
       $('facePicker').value=id;
-      $('portraitIcon').src=choices.find(p=>p.id===id)?.rest||original.rest;
+      $('portraitIcon').src=studioPath(choices.find(p=>p.id===id)?.rest||original.rest);
       lastList=key;
     }
     const jobs=faces.filter(f=>pending(f)||(!dismissed.has(f.id)&&(
@@ -368,9 +368,13 @@ window.makeover=(()=>{
   }
   async function restore(){
     let id;
-    try{id=localStorage.getItem('avatar.lastAppearance')}catch{}
+    try{id=studioPrefs.getItem('avatar.lastAppearance')}catch{}
     const saved=lookup(id);
     return saved&&id!=='avatar'&&gallery.activate(saved,true);
   }
-  return {init,backends,clear,draft,preview,refresh,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
+  function revoke(id){
+    if(queued===id)queued='';
+    if([proposal?.photo?.id,proposal?.choice?.photo?.id,proposal?.retry?.id].includes(id))clear();
+  }
+  return {init,backends,clear,draft,revoke,preview,refresh,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
 })();

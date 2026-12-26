@@ -14,6 +14,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+import accounts
+import catalog
 import library
 import numpy as np
 from aiohttp import web
@@ -34,7 +36,7 @@ from PIL import Image
 D = exchange_root()
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE / "data" / "portraits"
+
 LIMIT = 12 * 1024 * 1024
 KEY = re.compile("[0-9a-f]{32}")
 HOURS = 24 * 3600
@@ -78,10 +80,25 @@ def read(path, limit=4096):
         return json.load(f)
 
 
-def local(key):
+def root():
+    folder = accounts.current().root / "data" / "portraits"
+    if folder.is_symlink():
+        raise ValueError("Invalid private portrait folder")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
+
+
+def local(key, *, owned=False):
+    if accounts.current().demo:
+        raise ValueError("Unknown portrait")
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise ValueError("Invalid portrait ID")
-    folder = ROOT / key
+    if key in catalog.hidden():
+        raise ValueError("Unknown portrait")
+    row = catalog.shared(key)
+    if row and (owned or row["kind"] != "profile"):
+        raise ValueError("Unknown portrait")
+    folder = (accounts.SHARED if row else root()) / key
     if not folder.is_dir() or folder.is_symlink():
         raise ValueError("Unknown portrait")
     return folder
@@ -179,6 +196,10 @@ def describe(folder):
         character="avatar" if state.get("character") == "avatar" else key,
         photo_id=state.get("photo_id", ""),
     )
+    if result["photo_id"] and result["photo_id"] in catalog.hidden():
+        result["photo_id"] = ""
+    if folder.parent == accounts.SHARED:
+        result["shared"] = True
     result["backend"] = state.get("backend", SHARED)
     result["message"] = FAILURES[state["message"]].format(
         label=LABELS[result["backend"]]
@@ -198,14 +219,27 @@ def describe(folder):
     result["can_retry"] = result["status"] in ("error", "cancelled") and bool(
         state.get("source_sha256")
     )
+    if result.get("shared"):
+        result["backend"] = "shared"
     return result
 
 
-def profiles():
+def profiles(*, include_hidden=False, owned=False):
+    if accounts.current().demo:
+        return []
+    blocked = set() if include_hidden else catalog.hidden()
     result = []
-    for f in sorted(ROOT.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True):
+    folders = sorted(root().iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)
+    if not owned:
+        folders.extend(
+            accounts.SHARED / r["id"]
+            for r in catalog.inventory()
+            if r["kind"] == "profile"
+        )
+    for f in folders:
         if (
             KEY.fullmatch(f.name)
+            and f.name not in blocked
             and not f.is_symlink()
             and (f / "manifest.json").is_file()
         ):
@@ -247,7 +281,7 @@ def remote(state):
     if backend == SHARED:
         path = D / "jobs" / job_key(state)
     else:
-        root = ROOT.parent / "compute"
+        root = accounts.current().root / "data" / "compute"
         if D.absolute() in (root.absolute(), (root / backend).absolute()):
             raise ValueError("Overlapping exchanges")
         for directory in (root, root / backend, root / backend / "jobs"):
@@ -331,7 +365,7 @@ def discard(marker):
 
 
 def sweep():
-    for marker in ROOT.glob("*/retire-*.json"):
+    for marker in root().glob("*/retire-*.json"):
         if KEY.fullmatch(marker.parent.name) and not marker.parent.is_symlink():
             discard(marker)
 
@@ -576,7 +610,6 @@ async def progress(
 
 
 def install(app, host):
-    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     tasks = {}
     lock = asyncio.Lock()
     compute_lock = asyncio.Lock()
@@ -595,18 +628,21 @@ def install(app, host):
                 compute_lock=compute_lock,
             )
         )
-        tasks[key] = (stop, t)
-        t.add_done_callback(lambda _: tasks.pop(key, None))
+        task_id = (accounts.current().key, key)
+        tasks[task_id] = (stop, t)
+        t.add_done_callback(lambda _: tasks.pop(task_id, None))
 
     async def housekeep():
         while not closing.is_set():
-            await asyncio.to_thread(sweep)
+            for account in accounts.all_users():
+                with accounts.scope(account):
+                    await asyncio.to_thread(sweep)
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(closing.wait(), 10)
 
-    async def monitor(app):
-        for item in profiles():
-            folder = local(item["id"])
+    def resume_pending():
+        for item in profiles(owned=True, include_hidden=True):
+            folder = root() / item["id"]
             state = read(folder / "manifest.json")
             if state["status"] in ("waiting", "fitting") and state.get("input"):
                 # On restart, poll only. Never re-send a private packet.
@@ -616,6 +652,11 @@ def install(app, host):
                 forget(working(folder, state), folder)
             elif state["status"] in ("cancelled", "error"):
                 forget(working(folder, state), folder)
+
+    async def monitor(app):
+        for account in accounts.all_users():
+            with accounts.scope(account):
+                resume_pending()
         cleanup = asyncio.create_task(housekeep())
         yield
         closing.set()
@@ -629,6 +670,8 @@ def install(app, host):
     app.cleanup_ctx.append(monitor)
 
     def check(req, write=False):
+        if write and accounts.current().demo:
+            raise web.HTTPForbidden()
         if req.host != host or (
             write and req.headers.get("Origin") != "http://" + host
         ):
@@ -673,8 +716,35 @@ def install(app, host):
 
     async def listing(req):
         check(req)
+        if accounts.current().demo:
+            return reply(
+                dict(profiles=[], worker=False, backends=[], default_backend="")
+            )
         worker = await asyncio.to_thread(worker_active)
         choices = await asyncio.to_thread(dispatch.backends, worker)
+        user = accounts.current()
+        for i, choice in enumerate(choices):
+            if choice["id"] != CLOUD:
+                continue
+            if not user.paid:
+                choices[i] = dict(
+                    id=CLOUD,
+                    label=LABELS[CLOUD],
+                    available=False,
+                    message="Paid rendering is disabled for this account.",
+                )
+            elif not user.admin:
+                # A paid user needs the per-job reservation, never global usage.
+                choices[i] = {
+                    key: choice[key]
+                    for key in ("id", "label", "configured", "available", "budget_usd")
+                    if key in choice
+                }
+                choices[i]["message"] = (
+                    "Paid rendering requires approval."
+                    if choice["available"]
+                    else "Cloud rendering is unavailable."
+                )
         return reply(
             dict(
                 profiles=profiles(),
@@ -696,10 +766,10 @@ def install(app, host):
         body = await req.read()
         retry_id = req.match_info.get("id")
         async with lock:
-            items = profiles()
+            items = profiles(owned=True)
             if retry_id:
                 try:
-                    folder = local(retry_id)
+                    folder = local(retry_id, owned=True)
                     old = read(folder / "manifest.json")
                     prior = describe(folder)
                 except (KeyError, TypeError, ValueError, OSError):
@@ -727,11 +797,15 @@ def install(app, host):
             )
             if backend not in LABELS:
                 return fail("Choose an available fitting backend.")
+            if backend == CLOUD and not accounts.current().paid:
+                return fail("Paid rendering is disabled for this account.", 403)
             if photo_id:
                 if not KEY.fullmatch(photo_id):
                     return fail("Choose a registered photo.")
                 try:
-                    original = await asyncio.to_thread(library.original, photo_id)
+                    _, original = await asyncio.to_thread(
+                        library._photo, photo_id, owned=True
+                    )
                 except (ValueError, OSError):
                     return fail("The original photo is unavailable.", 404)
                 if retry_id and not body:
@@ -750,7 +824,7 @@ def install(app, host):
                     return reply(
                         duplicate, 202 if duplicate["status"] in ACTIVE else 200
                     )
-            if any(x["status"] in ACTIVE for x in items):
+            if tasks or any(x["status"] in ACTIVE for x in items):
                 return fail(
                     "Another portrait is being prepared. Wait for it to finish.", 409
                 )
@@ -780,7 +854,7 @@ def install(app, host):
                         403,
                     )
             key = retry_id or secrets.token_hex(16)
-            folder = ROOT / key
+            folder = root() / key
             if not retry_id:
                 folder.mkdir(mode=0o700)
             state = dict(
@@ -802,7 +876,7 @@ def install(app, host):
         check(req, True)
         async with lock:
             try:
-                folder = local(req.match_info["id"])
+                folder = local(req.match_info["id"], owned=True)
                 state = read(folder / "manifest.json")
             except (KeyError, TypeError, ValueError, OSError):
                 return fail("Unknown portrait.", 404)
@@ -810,7 +884,7 @@ def install(app, host):
                 return reply(describe(folder))
             if state["status"] not in ACTIVE:
                 return fail("Only a pending fit can be cancelled.", 409)
-            entry = tasks.get(job_key(state))
+            entry = tasks.get((accounts.current().key, job_key(state)))
             if entry:
                 entry[0].set()
             status(folder, "cancelled", 0)

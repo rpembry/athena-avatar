@@ -18,12 +18,12 @@ import uuid
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 
+import accounts
+import catalog
 from aiohttp import web
 from PIL import Image
 
-DB = Path(__file__).resolve().parent / "data" / "library" / "photos.sqlite3"
 MAX_DATA = 12 * 1024 * 1024
 MAX_PATCH = 64 * 1024
 TYPES = {
@@ -49,7 +49,14 @@ class MissingPhoto(ValueError):
 
 @contextmanager
 def _db(write=False):
+    if accounts.current().demo:
+        raise ValueError("Demo is read-only.")
+    account = accounts.current()
+    directory = account.root if account.preview else account.root / "data" / "library"
+    DB = directory / "photos.sqlite3"
     try:
+        if DB.is_symlink() or DB.parent.is_symlink():
+            raise ValueError("Invalid library directory.")
         DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Reserve the private catalogue before SQLite connects, independent of umask.
         try:
@@ -238,12 +245,37 @@ def add(raw_bytes, name, kind="photo"):
     return meta
 
 
+def _resolve(photo_id, owned=False):
+    if accounts.current().demo:
+        raise MissingPhoto("Photo not found.")
+    if not isinstance(photo_id, str) or not re.fullmatch("[a-f0-9]{32}", photo_id):
+        raise MissingPhoto("Photo not found.")
+    if photo_id in catalog.hidden():
+        raise MissingPhoto("Photo not found.")
+    row = catalog.shared(photo_id)
+    if row and (owned or row["kind"] == "profile"):
+        raise MissingPhoto("Photo not found.")
+    return row
+
+
 def get(photo_id):
+    row = _resolve(photo_id)
+    if row:
+        return catalog.shared_photo(row)
     with _db() as db:
         return _lookup(db, photo_id)
 
 
-def _photo(photo_id):
+def _photo(photo_id, *, owned=False):
+    row = _resolve(photo_id, owned)
+    if row:
+        path = accounts.SHARED / photo_id / "image"
+        if not path.is_symlink():
+            try:
+                return catalog.shared_photo(row), path.read_bytes()
+            except OSError:
+                pass
+        raise MissingPhoto("Photo not found.")
     with _db() as db:
         metadata = _lookup(db, photo_id)
         found = db.execute(
@@ -259,16 +291,24 @@ def original(photo_id):
     return _photo(photo_id)[1]
 
 
-def photos():
+def photos(*, include_hidden=False):
+    if accounts.current().demo:
+        return []
+    blocked = set() if include_hidden else catalog.hidden()
     with _db() as db:
-        return [
+        rows = [
             json.loads(row[0])
             for row in db.execute("SELECT meta FROM photos ORDER BY rowid DESC")
         ]
+    rows.extend(
+        catalog.shared_photo(r) for r in catalog.inventory() if r["kind"] != "profile"
+    )
+    return [row for row in rows if row["id"] not in blocked]
 
 
 def update(photo_id, patch):
     """Change metadata atomically and preserve stable identity and original bytes."""
+    _resolve(photo_id, owned=True)
     if not isinstance(patch, dict) or not patch or set(patch) - EDITABLE:
         raise ValueError("Choose one or more editable fields.")
     with _db(write=True) as db:
@@ -325,6 +365,8 @@ def install(app, host):
             or (request.method in ("POST", "PATCH") and "Origin" not in request.headers)
             or (site is not None and site not in {"same-origin", "none"})
         ):
+            raise web.HTTPForbidden()
+        if accounts.current().demo and request.method not in ("GET", "HEAD"):
             raise web.HTTPForbidden()
         photo_id = request.match_info.get("id")
         try:

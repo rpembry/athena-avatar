@@ -1,3 +1,38 @@
+// The gateway authenticates each request. The studio checks that the
+// injected account key matches the scope on every asset and socket.
+const studioScope = document.querySelector('meta[name="studio-scope"]').content;
+const studioMode = document.querySelector('meta[name="studio-mode"]').content;
+const demoMode = studioMode === 'demo';
+const studioAdmin = !demoMode && document.querySelector('meta[name="studio-admin"]')?.content === 'yes';
+if (!/^[A-Za-z0-9_-]+$/.test(studioScope) || !['owner', 'user', 'demo'].includes(studioMode)) throw Error('Invalid studio scope');
+const studioPrefix = '/s/' + studioScope + '/';
+function studioPath(path) {
+  const relative = path.startsWith(studioPrefix) ? path.slice(studioPrefix.length) : path.replace(/^\//, '');
+  const url = new URL(studioPrefix + relative, location.origin);
+  if (!url.pathname.startsWith(studioPrefix)) throw Error('Outside the current studio.');
+  return url.pathname + url.search;
+}
+// Store opaque selections only. Demo never reads or writes browser storage.
+// Only the original account can inherit preferences from the single-user app.
+const studioPrefs = {
+  getItem(key) {
+    if (demoMode) return null;
+    const stored = localStorage.getItem(studioScope + '.' + key);
+    if (stored !== null || studioMode !== 'owner') return stored;
+    const old = localStorage.getItem(key);
+    if (!/^(?:[a-f0-9]{32}|avatar|worker|host)$/.test(old || '')) return null;
+    this.setItem(key, old);
+    return old;
+  },
+  setItem(key, value) {
+    if (!demoMode) localStorage.setItem(studioScope + '.' + key, value);
+  },
+  removeItem(key) {
+    // An explicit clear must not bring back a previous single-user selection.
+    if (!demoMode) localStorage.setItem(studioScope + '.' + key, '');
+  }
+};
+
 (() => {
   'use strict';
 
@@ -9,7 +44,7 @@
   const toggles = ['changes', 'manage', 'memory', 'auto'];
 
   async function request(path, body) {
-    const res = await fetch(path, {
+    const res = await fetch(studioPath(path), {
       cache: 'no-store',
       ...(body === undefined ? {} : {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -29,18 +64,32 @@
       <select id="ap-${key}-model" aria-label="${title} model"></select>
     </div>`).join('');
 
+  const voiceDefaults = {voice1:'cedar', voice2:'marin'};
+  const voiceChoices = ['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];
+  const voiceOptions = voiceChoices.map(v => '<option value="'+v+'">'+v[0].toUpperCase()+v.slice(1)+'</option>').join('');
+  function showVoices(settings){
+    for (const key in voiceDefaults) byId(key).value = settings[key] || voiceDefaults[key];
+  }
   const settingsBody = `
     <label id="ap-character" class="ap-label" for="ap-personality">Personality</label>
     <textarea id="ap-personality" rows="2" maxlength="1200" placeholder="How should this character sound and behave?"></textarea>
-    <p>Each character has its own personality. Models, permissions and memories are shared.</p>
+    <p>Each character has its own personality. Your model choices, permissions and memories apply across characters in your account.</p>
     <div class="ap-section">
       <div class="ap-model-heading">
         <h3>Models</h3>
-        <button type="button" id="ap-reset-models" title="Restore OpenAI Realtime for replies and changes. Turn off photo analysis.">Reset Models</button>
+        <button type="button" id="ap-reset-models" title="Restore Realtime, Cedar and Marin. Turn off photo analysis.">Reset Models</button>
       </div>
       <p id="ap-model-status" role="status"></p>
       ${routeFields}
       <p id="ap-availability" role="status"></p>
+      <div class="ap-section">
+        <h3>Full-body voices</h3>
+        <div class="fullVoices">
+          <label>Model 1 voice<select id="ap-voice1">${voiceOptions}</select></label>
+          <label>Model 2 voice<select id="ap-voice2">${voiceOptions}</select></label>
+        </div>
+        <p>The regular studio keeps its own configured voice. Preview replays your installed sample.</p>
+      </div>
       <p>Voice uses OpenAI Realtime, which may receive microphone audio. English voice commands are checked locally before routing. Worker uses the configured inference endpoint. Codex and OpenAI use the cloud.</p>
       <p>Conversation models receive selected photo details, saved outfit and scene descriptions, and enabled memories. Photo analysis needs separate approval.</p>
       <label class="ap-toggle"><input type="checkbox" id="ap-auto" aria-describedby="ap-privacy"> Analyze new photos automatically</label>
@@ -113,7 +162,7 @@
         await resetModels();
         dirty = byId('personality').value !== api.settings.personality ||
           toggles.some(key => byId(key).checked !== api.settings[key]);
-        result.textContent = 'Models reset. Replies and changes use OpenAI Realtime. Photo analysis is off.' +
+        result.textContent = 'Models reset. Replies and changes use Realtime, photo analysis is off, and full-body voices are Cedar and Marin.' +
           (dirty ? ' Other edits are still unsaved.' : '');
       } catch (error) {
         result.textContent = error.message;
@@ -256,6 +305,7 @@
     api.settings = settings;
     byId('personality').value = settings.personality;
     for (const key of toggles) byId(key).checked = settings[key];
+    showVoices(settings);
     for (const key in routes) bindRoute(key, settings[key], models);
     const missing = Object.keys(providers).filter(key => !models[key]?.length);
     byId('availability').textContent = missing.length
@@ -281,6 +331,7 @@
 
   async function resetModels() {
     const settings = await request('/api/settings', { profile: checkedProfile(), reset_models: true });
+    showVoices(settings);
     for (const key in routes) bindRoute(key, settings[key], availableModels);
     privacy(true);
     publish(settings);
@@ -290,6 +341,7 @@
     const patch = { profile: checkedProfile(), personality: byId('personality').value };
     for (const key of toggles) patch[key] = byId(key).checked;
     for (const key in routes) patch[key] = value(key);
+    for (const key in voiceDefaults) patch[key] = byId(key).value;
     if (patch.auto && patch.vision !== 'manual' && patch.vision === autoConsent) patch.confirm_auto = autoConsent;
     publish(await request('/api/settings', patch));
   }
@@ -308,7 +360,7 @@
     for (const item of data.files) {
       if (!item.url.startsWith('/vault/files/')) continue;
       const link = document.createElement('a'), size = document.createElement('small');
-      link.href = item.url;
+      link.href = studioPath(item.url);
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       link.textContent = item.name;

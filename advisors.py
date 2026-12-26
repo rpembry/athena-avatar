@@ -25,6 +25,7 @@ import aiohttp
 from dotenv import dotenv_values
 from PIL import Image, ImageOps
 
+import accounts
 from deployment import setting
 
 
@@ -35,7 +36,6 @@ def _openai_key():
     return os.environ.get("OPENAI_API_KEY")
 
 
-LEDGER = Path(__file__).resolve().parent / "data" / "advisor-usage.sqlite3"
 API = setting("openai_api_base", "https://api.openai.com/v1").rstrip("/")
 # An unset worker URL disables discovery on the local network.
 WORKER_API = setting("worker_url", "").rstrip("/")
@@ -61,6 +61,7 @@ CLI_MODELS = (
     "gpt-5.6-luna",
 )
 LOCAL = ()  # Installed models are discovered at request time.
+SHARED_LOCAL = tuple(setting("shared_worker_models", []))
 ALLOWED = {
     "openai": tuple(m for m in setting("api_models", list(RATES)) if m in RATES),
     "codex": tuple(m for m in setting("codex_models", list(CLI_MODELS)) if m in CLI_MODELS),
@@ -79,6 +80,27 @@ class AdvisorError(ValueError):
     """Safe, concise failures that never include prompts or provider response bodies."""
 
 
+def _ledger():
+    return accounts.current().root / "data" / "advisor-usage.sqlite3"
+
+
+def permitted(provider, model=None):
+    """Check the current account before discovery, cache reads or dispatch."""
+    account = accounts.current()
+    if account.demo or provider not in ALLOWED:
+        return False
+    if provider == "codex" and not account.legacy:
+        return False
+    if provider in ("openai", "codex") and not account.paid:
+        return False
+    if provider == "worker":
+        # Only the original operator sees the full private worker inventory.
+        if account.legacy:
+            return True
+        return bool(SHARED_LOCAL) if model is None else model in SHARED_LOCAL
+    return model is None or model in ALLOWED[provider]
+
+
 def _key():
     try:
         key = _openai_key()
@@ -94,9 +116,12 @@ def _local(row):
 
 
 async def _catalogue(provider):
+    if not permitted(provider):
+        return {}
     if provider == "worker" and not WORKER_API:
         return {}
-    until, items = _catalogues.get(provider, (0, {}))
+    key = (accounts.current().key, provider)
+    until, items = _catalogues.get(key, (0, {}))
     if time.monotonic() < until:
         return items
     try:
@@ -133,7 +158,8 @@ async def _catalogue(provider):
             # Ollama tags can change at runtime. Only installed, local, immutable
             # digests qualify. Recheck capabilities and residency on every use.
             items = {name: row for name, row in items.items()
-                     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,154}", name)
+                     if permitted(provider, name)
+                     and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,154}", name)
                      and ".." not in name and not name.lower().endswith((":cloud", "-cloud"))}
         else:
             items = {model: items[model] for model in ALLOWED[provider] if model in items}
@@ -147,7 +173,7 @@ async def _catalogue(provider):
         AttributeError,
     ):
         return {}
-    _catalogues[provider] = (time.monotonic() + 180, items)
+    _catalogues[key] = (time.monotonic() + 180, items)
     return items
 
 
@@ -228,8 +254,8 @@ def _usage(record, usage, run_id=None):
 
 def _record(row):
     try:
-        with closing(sqlite3.connect(LEDGER, timeout=2)) as db, db:
-            os.chmod(LEDGER, 0o600)
+        with closing(sqlite3.connect(_ledger(), timeout=2)) as db, db:
+            os.chmod(_ledger(), 0o600)
             db.execute("""CREATE TABLE IF NOT EXISTS usage(
                         request_id TEXT PRIMARY KEY,run_id TEXT,started REAL,provider TEXT,model TEXT,
                         images INTEGER,input_tokens INTEGER,output_tokens INTEGER,image_tokens INTEGER,
@@ -255,10 +281,10 @@ def totals():
         "output_tokens",
         "images",
     )
-    if not LEDGER.exists():
+    if accounts.current().demo or not _ledger().exists():
         return dict.fromkeys(fields, 0)
     try:
-        with closing(sqlite3.connect(LEDGER, timeout=2)) as db:
+        with closing(sqlite3.connect(_ledger(), timeout=2)) as db:
             row = db.execute("""SELECT round(sum(usd),9),count(*),
                 sum(usd IS NULL AND status!='pending'),sum(status='pending'),
                 sum(input_tokens),sum(output_tokens),sum(images) FROM usage""").fetchone()
@@ -503,9 +529,8 @@ async def ask(provider, model, instructions, text, image=None):
     """Return one parsed suggestion, without applying any fields or invoking tools."""
     if (
         not isinstance(provider, str)
-        or provider not in ALLOWED
         or not isinstance(model, str)
-        or (provider != "worker" and model not in ALLOWED[provider])
+        or not permitted(provider, model)
     ):
         raise AdvisorError("Select an available provider and model.")
     if (
