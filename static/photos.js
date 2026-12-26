@@ -242,11 +242,15 @@
       ui.jobNote.textContent=offline?'Checking the job again shortly.':job.message;
     }
   }
-  async function activate(profile,restore=false) {
+  async function activate(profile,restore=false,persona=null) {
+    if(!persona && window.personas?.active()){
+      toast('Choose Edit in My avatars to change this avatar’s face.');
+      return false;
+    }
     if(ui.faces.getAttribute('aria-busy')==='true')return;
     ui.faces.setAttribute('aria-busy','true');
     try{
-      const ok=await gs().activate(profile,restore);
+      const ok=await gs().activate(profile,restore,persona);
       if(ok!==false) {active=profile.id;drawFaces()}
       return ok;
     }finally{ui.faces.removeAttribute('aria-busy')}
@@ -531,6 +535,7 @@
       publishLooks();
       drawFolders();drawGrid();drawDetails();
     })]);
+    if(rev===photoRevision)await window.personas?.refresh();
   }
   function discard(id,spoken=false) {
     excluded.add(id);

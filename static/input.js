@@ -69,7 +69,7 @@ class Capture extends AudioWorkletProcessor {
       if (this.i === this.pcm.length) {
         const rms = Math.sqrt(this.energy / this.i);
         const echo = this.referenceLife > 0 && rms > .002 && this.matchesSpeaker();
-        const voiced = !echo && rms > .003 && this.voiced();
+        const voiced = !echo && rms > .0014 && this.voiced();
         this.port.postMessage({pcm: this.pcm, rms, echo, voiced}, [this.pcm.buffer]);
         this.pcm = new Int16Array(480);
         this.i = this.energy = this.crossings = 0;

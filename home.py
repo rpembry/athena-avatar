@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from aiohttp import web
 import accounts, weather, library, profiles
+import personas
 from dialogue import VOICES, VOICE_DEFAULTS
 import numpy as np, cv2, onnxruntime as ort
 from PIL import Image, ImageOps
@@ -14,7 +15,7 @@ from functools import lru_cache
 ROOT = Path(__file__).resolve().parent
 
 def _memories():
-    return accounts.current().root / "vault" / "memories.md"
+    return personas.memory_location()[0]
 
 
 def _preferences():
@@ -67,6 +68,10 @@ def settings(profile="avatar"):
     profile, base, portraits = _settings(profile)
     if profile != "avatar":
         base["personality"] = portraits.get(profile, DEFAULT_PERSONALITY)
+    avatar = personas.active()
+    if avatar and avatar["id"] != "main":
+        for key in ("personality", "memory", "changes", "manage"):
+            base[key] = avatar[key]
     return base
 
 
@@ -143,10 +148,16 @@ def save_note(patch):
 def journal():
     if accounts.current().demo:
         return dict(text="", version="", files=[])
-    notes = _memories().read_bytes()
+    path, identity, mode, serial = personas.memory_location()
+    notes = path.read_bytes()
+    binding = json.dumps([accounts.current().token, identity, mode, serial]).encode()
     return dict(
         text=notes.decode(),
-        version=hashlib.sha256(notes).hexdigest(),
+        version=hashlib.sha256(binding + b"\0" + notes).hexdigest(),
+        scope=mode,
+        persona=identity,
+        generation=serial,
+        memory=settings()["memory"],
         files=[
             dict(name=f.name, bytes=f.stat().st_size, url="/vault/files/" + f.name)
             for f in sorted(
@@ -263,15 +274,20 @@ def install(app, host):
                 return web.json_response(save_settings(body, profile))
             return web.json_response(settings(request.query.get("profile", "avatar")))
         if key == "vault":
-            if write:
-                if body.get("version") != journal()["version"]:
-                    raise ValueError(
-                        "Avatar saved something new. Reopen Memories before editing."
-                    )
-                if not isinstance(body.get("text"), str) or len(body["text"]) > 200000:
-                    raise ValueError("Check the note length.")
-                put(_memories(), body["text"])
-            return web.json_response(journal())
+            if accounts.current().demo:
+                return web.json_response(journal())
+            with personas.use(request.query.get("persona", "main")):
+                if write:
+                    current = journal()
+                    if (body.get("version") != current["version"]
+                            or body.get("generation", current["generation"]) != current["generation"]):
+                        raise ValueError(
+                            "The avatar or memory changed. Reopen Memories before editing."
+                        )
+                    if not isinstance(body.get("text"), str) or len(body["text"]) > 200000:
+                        raise ValueError("Check the note length.")
+                    put(_memories(), body["text"])
+                return web.json_response(journal())
         if key == "weather":
             return web.json_response(
                 await weather.get_weather(body.get("zip"), save=write)

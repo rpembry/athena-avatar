@@ -56,7 +56,38 @@ const statusText = {
 };
 const clothes = [],
   buttons = [];
+// Microphone retries never become design messages or completed chat turns.
+let retryTimer, lastRetry = -Infinity;
+function clearRetry(){
+  if(retryTimer){
+    clearTimeout(retryTimer);
+    retryTimer=null;
+    $('alert').hidden=true;
+    $('alert').textContent='';
+  }
+}
+function microphoneNotice(m){
+  if(turn?.inputRow?.isConnected){
+    turn.inputRow.remove();
+    messageCount=Math.max(0,messageCount-1);
+    $('count').textContent=messageCount || '';
+  }
+  answer?.parentElement?.remove();
+  answer=null;
+  $('empty').hidden=!!$('history').querySelector('.msg');
+  if (m.reason==='unavailable') {
+    releaseMic();
+    alertUser('Speech recognition is unavailable. Type a message or try again later.');
+    return;
+  }
+  const now=performance.now();
+  if(call && (heard || now-lastRetry < 15000))return;
+  lastRetry=now;
+  alertUser(call?'Still listening. Try speaking closer to the mic.':'No clear speech detected. Try Talk again or type a message.');
+  retryTimer=setTimeout(clearRetry,3200);
+}
 function alertUser(s = '') {
+  clearRetry();
   $('alert').hidden = !s;
   $('alert').textContent = s;
 }
@@ -471,10 +502,12 @@ function send(mode, data) {
   alertUser();
   if (!['idle', 'listening'].includes(phase)) return;
   const role = looks[selected];
-  if(mode !== 'sample' && mode!=='event') logMessage('You', mode === 'text' ? data : 'Voice message', 'user');
-  answer = logMessage(mode==='sample'? 'Preview · '+role[1] : role[1], '…');
+  const inputRow=mode !== 'sample' && mode!=='event' ?
+    logMessage('You', mode === 'text' ? data : 'Voice message', 'user').parentElement : null;
+  const speakerName=window.personas?.current()?.name || role[1];
+  answer = logMessage(mode==='sample'? 'Preview · '+speakerName : speakerName, '…');
   turn = {
-    id: ++current,
+    id: ++current, inputRow,
     sample:mode==="sample",
     // Authorizations only apply to a proposal visible when this utterance began.
     proposal: mode === 'audio' ? voiceProposal : window.makeover?.proposal() ?? null,
@@ -500,6 +533,7 @@ function send(mode, data) {
   Object.assign(obj,window.studio.context(mode));
   const cast = window.ensemble?.context();
   if (cast) {obj.ensemble = cast;turn.paired=cast.slots.length===2;}
+  else if (window.personas?.active()) obj.persona=window.personas.active();
   if (turn.proposal) {
     const {kind,code,generated,backend}=turn.proposal;
     obj.proposal={kind,code,generated,backend};
@@ -565,6 +599,10 @@ function connect() {
     }
     if (['saved','photo','look'].includes(m.type)) {window.studio.message(m);return;}
     if (!turn || m.turn !== turn.id) return;
+    if (m.type === 'mic_notice') {
+      microphoneNotice(m);
+      return;
+    }
     if (m.type === 'speaker') {
       if (window.ensemble?.speaker(m.slot, m.name, m.voice)) {
         answer.previousElementSibling.textContent = m.name + (turn.sample ? ' · Preview' : '');
@@ -639,7 +677,7 @@ function clearUtterance() {
 function listen() {
   if (!mic || !online) return;
   clearUtterance();
-  noise = .002;
+  noise = .001;
   if (!call) voiceProposal = window.makeover?.proposal() ?? null;
   state('listening');
 }
@@ -654,9 +692,9 @@ function resumeAfterStop() {
   if (quiet >= 36) sendWhenQuiet();
 }
 function sendWhenQuiet() {
-  // Preserve 160 ms of the natural tail. A delayed stop acknowledgment may
+  // Preserve 300 ms of the natural tail. A delayed stop acknowledgment may
   // arrive after the person has already finished their next utterance.
-  pieces.splice(-(quiet - 8));
+  pieces.splice(-(quiet - 15));
   submitAudio();
 }
 function receiveMic({data}) {
@@ -668,11 +706,16 @@ function receiveMic({data}) {
   if (call && echo) pcm.fill(0);
   pieces.push(pcm);
   if (call) {
-    const floor = Math.max(replying && !muted ? .011 : .007, noise * 3.1);
+    // Allow a quiet near-field voice in a quiet room. Keep the stricter
+    // barge-in threshold whenever the speakers may still be active.
+    const floor = Math.max(replying && !muted ? .011 : .0018, noise * 3.1);
     if (!heard) {
       const speech = voiced && !echo && rms > floor;
       if (!echo && !voiced) noise = Math.min(.014, .975 * noise + .025 * Math.min(.03,rms));
-      if (speech && !onset) voiceProposal = window.makeover?.proposal() ?? null;
+      if (speech && !onset) {
+        clearRetry();
+        voiceProposal = window.makeover?.proposal() ?? null;
+      }
       onset = speech ? onset + 1 : Math.max(0, onset - 1);
       // Keep a 400 ms ring so the consonant before the voiced onset survives.
       if (pieces.length > 20) pieces.shift();
@@ -686,7 +729,7 @@ function receiveMic({data}) {
         }
       }
     }
-    if (heard) quiet = !echo && rms > Math.max(.004, noise * 2.2) ? 0 : quiet + 1;
+    if (heard) quiet = !echo && rms > Math.max(.0012, noise * 2.2) ? 0 : quiet + 1;
     if (quiet >= 36 && !barging) {
       sendWhenQuiet();
       return;

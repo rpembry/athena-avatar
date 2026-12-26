@@ -73,7 +73,7 @@ const studioPrefs = {
   const settingsBody = `
     <label id="ap-character" class="ap-label" for="ap-personality">Personality</label>
     <textarea id="ap-personality" rows="2" maxlength="1200" placeholder="How should this character sound and behave?"></textarea>
-    <p>Each character has its own personality. Your model choices, permissions and memories apply across characters in your account.</p>
+    <p>These settings control the main avatar and portrait guests. Edit other personalities and memory sharing in My avatars. Model choices apply across this account.</p>
     <div class="ap-section">
       <div class="ap-model-heading">
         <h3>Models</h3>
@@ -88,15 +88,15 @@ const studioPrefs = {
           <label>Model 1 voice<select id="ap-voice1">${voiceOptions}</select></label>
           <label>Model 2 voice<select id="ap-voice2">${voiceOptions}</select></label>
         </div>
-        <p>The regular studio keeps its own configured voice. Preview replays your installed sample.</p>
+        <p>The regular studio keeps its own configured voice. A saved avatar uses its own voice in either slot. Preview replays your installed sample.</p>
       </div>
-      <p>Voice uses OpenAI Realtime, which may receive microphone audio. English voice commands are checked locally before routing. Worker uses the configured inference endpoint. Codex and OpenAI use the cloud.</p>
+      <p>Live voices use OpenAI Realtime, which may receive microphone audio. English voice commands are checked locally before routing. Worker uses the configured inference endpoint. Codex and OpenAI use the cloud.</p>
       <p>Conversation models receive selected photo details, saved outfit and scene descriptions, and enabled memories. Photo analysis needs separate approval.</p>
       <label class="ap-toggle"><input type="checkbox" id="ap-auto" aria-describedby="ap-privacy"> Analyze new photos automatically</label>
       <p id="ap-privacy"></p>
     </div>
     <div class="ap-section">
-      <h3>Allow all characters to</h3>
+      <h3>Allow the main avatar and portrait guests to</h3>
       <label class="ap-toggle"><input type="checkbox" id="ap-changes"> Change their look and surroundings</label>
       <label class="ap-toggle"><input type="checkbox" id="ap-manage"> Rename, file and describe the selected photo</label>
       <label class="ap-toggle"><input type="checkbox" id="ap-memory"> Use memories and save notes and artifacts</label>
@@ -112,7 +112,7 @@ const studioPrefs = {
     <label class="ap-label" for="ap-text">memories.md</label>
     <p id="ap-memory-note"></p>
     <textarea id="ap-text" rows="12" maxlength="200000" spellcheck="true"></textarea>
-    <div class="ap-section"><h3>Saved artifacts</h3><div id="ap-files"></div></div>`;
+    <div class="ap-section"><h3>Saved artifacts for this account</h3><div id="ap-files"></div></div>`;
 
   // Each opening owns its requests so late results cannot overwrite a new draft.
   function dialog(id, title, body, load, save) {
@@ -284,6 +284,7 @@ const studioPrefs = {
   }
 
   const activeProfile = () => {
+    if (window.personas?.active()) return 'avatar';
     const current = window.studio?.context('sample');
     return current?.character || current?.profile || 'avatar';
   };
@@ -346,15 +347,25 @@ const studioPrefs = {
     publish(await request('/api/settings', patch));
   }
 
-  let revision;
+  let revision, journalPath, journalId, journalEpoch;
   async function loadJournal(active) {
-    const data = await request('/api/vault');
+    const id = window.personas?.active() || 'main';
+    const path = '/api/vault?persona=' + encodeURIComponent(id);
+    const data = await request(path);
     if (!active()) return;
+    if (id !== (window.personas?.active() || 'main') || (data.persona && data.persona !== id))
+      throw Error('The active avatar changed. Reopen Memories.');
+    journalId = id;
+    journalPath = path;
+    journalEpoch = data.generation;
     revision = data.version;
     byId('text').value = data.text;
-    byId('memory-note').textContent = api.settings.memory
-      ? 'All characters can use the last 1,500 characters in conversation. Keep sensitive details out.'
-      : 'Memory is paused. You can still edit this file.';
+    const owner = window.personas?.current()?.name || 'Main avatar';
+    byId('memory-note').textContent = (data.scope === 'shared'
+      ? 'Shared with your avatars in this account. '
+      : 'Individual memories · ' + owner + '. ') + ((data.memory ?? api.settings.memory)
+      ? 'The last 1,500 characters can be used in conversation. Keep sensitive details out.'
+      : 'Memory is paused for this avatar. You can still edit this file.');
     const files = byId('files');
     files.replaceChildren();
     for (const item of data.files) {
@@ -372,11 +383,22 @@ const studioPrefs = {
   }
 
   async function saveJournal() {
-    await request('/api/vault', { version: revision, text: byId('text').value });
+    if (journalId !== (window.personas?.active() || 'main')) throw Error('The active avatar changed. Reopen Memories.');
+    await request(journalPath, { version: revision, generation: journalEpoch, text: byId('text').value });
   }
 
   const api = window.preferences = {
     settings: { vision: 'manual', auto: false },
+    voices: voiceChoices,
+    clearJournal() {
+      journalId = journalPath = revision = journalEpoch = null;
+      const text = byId('text');
+      if (!text) return;
+      text.closest('dialog').close();
+      text.value = '';
+      byId('files').replaceChildren();
+      byId('memory-note').textContent = '';
+    },
     async init() {
       dialog('preferences', 'Settings', settingsBody, loadSettings, saveSettings);
       dialog('journal', 'Memories', journalBody, loadJournal, saveJournal);

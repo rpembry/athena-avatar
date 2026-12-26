@@ -19,6 +19,7 @@
   document.querySelector('.deck').prepend(banner);
   const slotMarkup=[0,1].map(i=>`
     <section class="fullSlot" id="fullSlot${i+1}" aria-label="Model ${i+1}">
+      <label>Avatar<select id="fullPersona${i+1}"></select></label>
       <div class="fullPair">
         <label>Speaker name<input type="text" id="fullName${i+1}" maxlength="48" autocomplete="off" value="Model ${i+1}"></label>
         <label>Ready face<select id="fullFace${i+1}"></select></label>
@@ -97,6 +98,22 @@
     node.replaceChildren(...options.map(([v,n])=>new Option(n,v)));
     if(options.some(([v])=>v===prior))node.value=prior;
   }
+  const avatarOptions=()=>window.personas?.available() || [];
+  function bindAvatar(i,changed=false){
+    const row=avatarOptions().find(p=>p.id===field('Persona',i).value);
+    field('Name',i).readOnly=field('Face',i).disabled=!!row;
+    if(row){
+      field('Name',i).value=row.name;
+      field('Face',i).value=row.profile;
+    }else if(changed){
+      field('Name',i).value='Model '+number(i);
+      field('Face',i).value='';
+    }
+    const voice=row?.voice||preferences.settings['voice'+number(i)]||['cedar','marin'][i];
+    field('Voice',i).disabled=!!row;
+    field('Voice',i).title=row?'Uses this avatar’s saved voice':'Change voices in Settings';
+    field('Voice',i).textContent=voice[0].toUpperCase()+voice.slice(1)+(row?' · Saved voice':' voice ↗');
+  }
   function refresh(){
     if(root.hidden)return;
     const photos=gallery.fullPhotos();
@@ -105,6 +122,7 @@
     const choice=p=>[p.id,p.name+(p.shared?' · Shared':'')];
     if(source&&!photos.some(p=>p.id===source.id)){revoke(source.id);return}
     for(const s of displayed){
+      if(s.persona&&!avatarOptions().some(p=>p.id===s.persona&&p.profile===s.profile&&p.name===s.name)){revoke(s.persona);return}
       if(s.profile&&s.profile!=='avatar'&&!profiles.some(f=>f.id===s.profile)){revoke(s.profile);return}
       if(s.wardrobe&&!outfits.some(p=>p.id===s.wardrobe)){revoke(s.wardrobe);return}
     }
@@ -112,8 +130,9 @@
     for(const i of slots){
       list(field('Face',i),[['','Static preview'],['avatar','Avatar'],...profiles.map(choice)]);
       list(field('Fit',i),[['','As photographed'],...outfits.map(choice)]);
-      const voice=preferences.settings['voice'+number(i)]||['cedar','marin'][i];
-      field('Voice',i).textContent=voice[0].toUpperCase()+voice.slice(1)+' voice ↗';
+      const old=field('Persona',i).value;
+      list(field('Persona',i),[['','Custom speaker'],...avatarOptions().map(choice)]);
+      bindAvatar(i,old!==field('Persona',i).value);
     }
     check();
   }
@@ -180,8 +199,9 @@
     $('fullCount').value='1';
     detected=false;
     for(const i of slots){
-      field('Name',i).value='Model '+number(i);
-      field('Face',i).value='';field('Fit',i).value='';tints[i]='';
+      field('Persona',i).value='';
+      bindAvatar(i,true);
+      field('Fit',i).value='';tints[i]='';
       field('Tint',i).value='#446681';
     }
     if(source){
@@ -207,8 +227,8 @@
   }
   function revoke(id){
     if(root.hidden)return;
-    if(source?.id!==id&&!displayed.some(s=>s.profile===id||s.wardrobe===id)
-       &&!slots.some(i=>field('Face',i).value===id||field('Fit',i).value===id))return;
+    if(source?.id!==id&&!displayed.some(s=>s.profile===id||s.wardrobe===id||s.persona===id)
+       &&!slots.some(i=>field('Face',i).value===id||field('Fit',i).value===id||field('Persona',i).value===id))return;
     exit();
     alertUser('A scene item is no longer available. Restored your regular studio.');
   }
@@ -242,6 +262,7 @@
   }
   function snapshot(animate){
     const people=slots.slice(0,count()).map(i=>({
+      ...(field('Persona',i).value?{persona:field('Persona',i).value}:{}),
       name:field('Name',i).value.trim(),profile:field('Face',i).value,
       wardrobe:field('Fit',i).value,tint:tints[i],...boxes[i]
     }));
@@ -306,6 +327,7 @@
   $('fullActivate').onclick=stageScene(true);
   for(const i of slots){
     field('Tab',i).onclick=()=>{index=i;draw()};
+    field('Persona',i).onchange=()=>{bindAvatar(i,true);edit()};
     field('Crop',i).onclick=guarded(version=>crop(i,version));
     field('Voice',i).onclick=()=>$('preferences').click();
     field('Tint',i).oninput=()=>{tints[i]=field('Tint',i).value;draw();edit()};

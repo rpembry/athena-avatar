@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import hashlib
-import accounts, catalog
+import accounts, catalog, personas
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "static"
 # Only the reviewed starter pack and application assets belong in the browser.
 STARTER = {
+    "personas.js",
+    "personas.css",
     "ensemble.js",
     "ensemble.css",
     "fullframe.js",
@@ -151,6 +153,8 @@ class Session(direction.Director):
         self.voice = Voice(self.emit, ledger())
         self.cast = self.ensemble = self._scene_key = None
         self.voices = {}
+        self.persona = "main"
+        self.persona_name = None
         self.previous, self.streak = None, 0
         self.task = None
         self.turn = 0
@@ -164,6 +168,7 @@ class Session(direction.Director):
         self.cast = self._scene_key = self.previous = None
         self.streak = 0
         self.history = []
+        self._history_turn = None
 
     async def select_speaker(self, mode, value):
         scene = self.ensemble
@@ -171,17 +176,34 @@ class Session(direction.Director):
         # inference. A removed look cannot use an already-warm renderer.
         if scene:
             scene = body.validate(scene)
-        tag = (
-            (scene["photo"], tuple((s["name"], s["profile"]) for s in scene["slots"]))
-            if scene
-            else None
-        )
-        if tag != self._scene_key:
+        # A socket retains remote conversation state. Even when two avatars
+        # use one face and voice, give them independent sessions. A new memory
+        # scope or identity revision invalidates the prior conversation.
+        version = 0 if self.account.demo else personas.generation()
+        if scene:
+            tag = (
+                version, scene["photo"],
+                tuple((s.get("persona"), s["name"], s["profile"]) for s in scene["slots"]),
+            )
+        else:
+            tag = (version, self.persona, profiles.character_for(self.profile))
+        switched = tag != self._scene_key
+        if switched:
             await self.close_speakers()
             self._scene_key = tag
-            if not tag:
-                self.voice = Voice(self.emit, ledger())
+        self.persona_name = None
         if not scene:
+            choice = VOICE
+            if self.persona != "main":
+                person = personas.get(self.persona)
+                if person["profile"] != self.profile:
+                    raise ValueError("Choose the updated avatar.")
+                self.persona_name, choice = person["name"], person["voice"]
+            if switched or self.voice.voice != choice:
+                if not switched:
+                    await self.voice.close()
+                self.voice = Voice(self.emit, ledger(), voice=choice)
+            self.voice.prepare_turn()
             return
         seats = scene["slots"]
         names = [s["name"] for s in seats]
@@ -197,9 +219,14 @@ class Session(direction.Director):
         else:
             slot = dialogue.pick(names, text, self.previous, self.streak)
         self.profile = seats[slot]["profile"]
-        choice = home.settings(profiles.character_for(self.profile))[
-            "voice" + str(slot + 1)
-        ]
+        self.persona = seats[slot].get("persona", "main")
+        if "persona" in seats[slot]:
+            person = personas.get(self.persona)
+            self.persona_name, choice = person["name"], person["voice"]
+        else:
+            choice = home.settings(profiles.character_for(self.profile))[
+                "voice" + str(slot + 1)
+            ]
         session = self.voices.get(slot)
         if not session or session.voice != choice:
             if session:
@@ -355,18 +382,16 @@ class Session(direction.Director):
                 )
             except Exception:
                 await self.send(
-                    "control",
-                    action="info",
-                    note="Local recognition is unavailable. Please type the request.",
+                    "mic_notice",
+                    reason="unavailable",
                 )
                 return True
         if self.aborted:
             return True
         if mode == "audio" and not text:
             await self.send(
-                "control",
-                action="info",
-                note="I couldn't hear that clearly. Please try again.",
+                "mic_notice",
+                reason="no_speech",
             )
             return True
         account = accounts.current()
@@ -389,6 +414,13 @@ class Session(direction.Director):
                 note="Please ask aloud to change item visibility.",
             )
             return True
+        return False
+
+    async def local_action(self, mode, value):
+        if mode not in ("text", "audio"):
+            return False
+        text = self.local_transcript if mode == "audio" else value
+        account = self.account
         settings = home.settings(profiles.character_for(self.profile))
         command = commands.control(text, self.proposal, settings["changes"])
         if not command:
@@ -466,40 +498,43 @@ class Session(direction.Director):
             if await self.studio_input(mode, value):
                 return
             account = accounts.current()
-            if mode != "sample" and not account.paid:
-                await self.send(
-                    "control",
-                    action="info",
-                    note="Live provider calls are off for this account.",
-                )
-                return
             await self.select_speaker(mode, value)
-            if self.aborted:
-                return
-            self.renderer = self.service["animator"]
-            if self.profile != "avatar":
-                folder = profiles.data_dir(self.profile)
-                cache_key = (account.key, self.profile)
-                renderers = self.service["alternates"]
-                fitted = renderers.pop(cache_key, None)
-                if fitted is None:
-                    while len(renderers) >= 2:
-                        del renderers[next(iter(renderers))]
-                    fitted = await asyncio.get_running_loop().run_in_executor(
-                        self.service["pool"], Renderer, folder, self.service["models"]
+            with personas.use(self.persona):
+                if await self.local_action(mode, value):
+                    return
+                if mode != "sample" and not account.paid:
+                    await self.send(
+                        "control",
+                        action="info",
+                        note="Live provider calls are off for this account.",
                     )
-                profiles.data_dir(self.profile)
-                renderers[cache_key] = self.renderer = fitted
-            async with asyncio.TaskGroup() as g:
-                self.workers = [
-                    g.create_task(self.produce(mode, value, role)),
-                    g.create_task(
-                        self.direct(
-                            role, 103 if mode == "sample" else secrets.randbits(32)
+                    return
+                if self.aborted:
+                    return
+                self.renderer = self.service["animator"]
+                if self.profile != "avatar":
+                    folder = profiles.data_dir(self.profile)
+                    cache_key = (account.key, self.profile)
+                    renderers = self.service["alternates"]
+                    fitted = renderers.pop(cache_key, None)
+                    if fitted is None:
+                        while len(renderers) >= 2:
+                            del renderers[next(iter(renderers))]
+                        fitted = await asyncio.get_running_loop().run_in_executor(
+                            self.service["pool"], Renderer, folder, self.service["models"]
                         )
-                    ),
-                    g.create_task(self.animate()),
-                ]
+                    profiles.data_dir(self.profile)
+                    renderers[cache_key] = self.renderer = fitted
+                async with asyncio.TaskGroup() as g:
+                    self.workers = [
+                        g.create_task(self.produce(mode, value, role)),
+                        g.create_task(
+                            self.direct(
+                                role, 103 if mode == "sample" else secrets.randbits(32)
+                            )
+                        ),
+                        g.create_task(self.animate()),
+                    ]
         except ExceptionGroup as eg:
             exc = eg.exceptions[0]
             message = (
@@ -591,6 +626,13 @@ class Session(direction.Director):
             )
             await self.send("end", cancelled=True)
             return
+        self.persona = msg.get("persona", "main")
+        if self.persona != "main":
+            if self.account.demo or msg.get("ensemble") is not None:
+                raise ValueError("Choose one authorized avatar or scene.")
+            person = personas.get(self.persona)
+            if person["profile"] != msg.get("profile", "avatar"):
+                raise ValueError("Refresh the saved appearance.")
         self.ensemble = None
         if msg.get("ensemble") is not None:
             if kind not in ("sample", "text", "audio") or self.account.demo:
@@ -833,7 +875,17 @@ async def scoped(request, handler):
             )
         ):
             raise web.HTTPForbidden()
+        update = site == "/personas" and request.method == "POST"
+        service = request.app[SERVICE]
+        if update:
+            active = service["active"]
+            if active is not None and active.account.key == user.key:
+                return web.json_response(
+                    {"error": "Finish your reply before changing avatars."}, status=409
+                )
         result = await handler(request)
+        if update and result.status in (200, 201):
+            await changed(service, personal=user.key)
         if site in ("/catalog/promote", "/catalog/withdraw") and result.status == 200:
             await changed(request.app[SERVICE])
         if site == "/api/weather" and result.status == 200 and not user.demo:
@@ -874,6 +926,7 @@ def studio(host, model, models, pool, speech, sample):
             )
 
     app = web.Application(client_max_size=13 * 1024**2, middlewares=[private])
+    personas.install(app, host)
     body.install(app, host)
     catalog.install(app, host)
     profiles.install(app, host)

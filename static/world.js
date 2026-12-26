@@ -177,7 +177,7 @@ async function startWorld(){
     pen.drawImage(garment.canvas,0,0);
     pen.drawImage(jewels.canvas,0,-headroom);pen.restore();
   }
-  let faceRevision=0;
+  let faceRevision=0, avatarKey='main';
   function revoke(id,spoken) {
     for (const path of shelf.keys()) if(path.includes('/'+id+'/')||path.endsWith('/'+id)) shelf.delete(path);
     if (who.id!==id) return;
@@ -201,11 +201,11 @@ async function startWorld(){
     style.color='default';$('color').value='#20465c';highlightFits();
     wardrobe().then(()=>paint(0,resting)).catch(()=>notice('Reload to restore the original look.'));
   }
-  async function activate(p,restore=false){
+  async function activate(p,restore=false,persona=null){
     const revision=faceRevision;
     const same=(who.character||who.id)===(p.character||p.id);
     const available=()=>!turn && (restore&&!loaded || phase==='idle' && (!call||same) || same&&phase==='listening'&&call&&!heard);
-    if(p.id===who.id)return true;
+    if(p.id===who.id&&!persona)return true;
     if(!available()||busy){notice('Wait until the end of this turn. End the call to change personalities.');return false}
     busy=true;
     try{
@@ -219,7 +219,8 @@ async function startWorld(){
         face={...p,base:photo,mask:alpha,scale:m.multiply(transform.inverse()),poses:Array(6).fill(seq),resting:await createImageBitmap(seq[0])};
       }
       if(revision!==faceRevision || (p.id!=='avatar'&&!window.gallery.hasFace(p.id)) || !available()){if(face!==avatar)face.resting.close();notice('A new turn started. Try the look again between replies.');return false}
-      if(!same && online && !restore)interrupt(null,true);
+      if(!same && online && !restore && !persona)interrupt(null,true);
+      avatarKey=persona?.id||'main';
       idleEpoch++;gesture=0;idleFrame=0;
       if(who!==avatar)who.resting.close();
       who=face;poses=who.poses;resting=who.resting;
@@ -227,7 +228,7 @@ async function startWorld(){
       document.querySelector('#closet h1').textContent='Dress '+(who.character==='avatar'?'Avatar':who.name);
       document.title='Avatar · Avatar studio';
       ++wardrobeChoice;customFit=null;selected=0;style.color='default';$('color').value='#20465c';highlightFits();
-      try{studioPrefs.setItem('avatar.lastAppearance',who.id)}catch{}
+      if(avatarKey==='main')try{studioPrefs.setItem('avatar.lastAppearance',who.id)}catch{}
       await wardrobe();await restoreFit();if(!restore)notice('Active face · '+who.name);return true;
     }catch(e){notice('Could not load the portrait. Try it again.');return false}finally{busy=false}
   }
@@ -235,7 +236,7 @@ async function startWorld(){
   let wardrobeChoice=0,sceneChoice=0;
   const catalogItems=new Map(),fitList=$('fitList'),findFit=$('findFit');
   const shortName=p=>p.name.replace(/^Avatar (?:scene|outfit) · /i,'')||p.name;
-  const preference=()=> 'avatar.lastOutfit.'+who.id;
+  const preference=()=> 'avatar.lastOutfit.'+(avatarKey==='main'?'':avatarKey+'.')+who.id;
   function rememberFit(){
     try{
       if(customFit)studioPrefs.setItem(preference(),customFit.id);
@@ -424,7 +425,7 @@ async function startWorld(){
   window.addEventListener('avatar-settings',()=>window.gallery?.review());
   await Promise.all([window.preferences.init(),outdoors(),wardrobe()]);
   await window.gallery.init();
-  if(!await window.makeover.restore())await restoreFit();
+  if(!await window.personas?.restore()&&!await window.makeover.restore())await restoreFit();
   setInterval(()=>{if(!document.hidden && tab==='ward')window.gallery.review()},45000);
   weather();setInterval(()=>weather(),600000);
 }

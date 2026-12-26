@@ -102,7 +102,7 @@ def validate(scene):
     for slot in slots:
         if not isinstance(slot, dict) or not (_COORDS | {"name", "profile"}) <= set(
             slot
-        ) <= (_COORDS | {"name", "profile", "wardrobe", "tint"}):
+        ) <= (_COORDS | {"name", "profile", "wardrobe", "tint", "persona"}):
             raise ValueError("Choose a name, face and position for each speaker.")
         box = _box({k: slot[k] for k in _COORDS})
         if min(box["w"], box["h"]) * min(photo["width"], photo["height"]) < 8:
@@ -118,6 +118,15 @@ def validate(scene):
                 raise ValueError("Use distinct names for the two speakers.")
         names.add(label)
         profile = slot["profile"]
+        if "persona" in slot:
+            import personas
+
+            identity = personas.get(slot["persona"])
+            if (
+                identity["profile"] != profile
+                or identity["name"] != name
+            ):
+                raise ValueError("Refresh the scene and choose a current avatar.")
         # data_dir checks the private account, withdrawn/hidden assets and fit status.
         try:
             profiles.data_dir(profile)
@@ -136,6 +145,8 @@ def validate(scene):
         result.append(
             dict(box, name=name, profile=profile, wardrobe=outfit, tint=tint.lower())
         )
+        if "persona" in slot:
+            result[-1]["persona"] = identity["id"]
     return {"photo": photo["id"], "confirm": True, "slots": result}
 
 

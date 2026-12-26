@@ -65,7 +65,7 @@ class Director:
 
     def appearances_for_turn(self, context, text):
         self.appearances = {}
-        if self.character != "avatar":
+        if self.character != "avatar" or getattr(self, "persona_name", None) or self.cast:
             return
         looks = {"avatar": "Original Avatar"}
         try:
@@ -143,7 +143,9 @@ class Director:
             target = patch["appearance_id"]
             try:
                 valid = (
-                    self.character == "avatar"
+                    not getattr(self, "persona_name", None)
+                    and not self.cast
+                    and self.character == "avatar"
                     and isinstance(target, str)
                     and target in self.appearances
                     and len(patch) == 1
@@ -275,6 +277,7 @@ class Director:
             else profiles.describe(profiles.data_dir(self.profile))["name"]
         )
         name = "Avatar" if self.character == "avatar" else label
+        name = getattr(self, "persona_name", None) or name
         cast = voice.cast_context(self.cast, self.history)
         guidance = ""
         if cast:

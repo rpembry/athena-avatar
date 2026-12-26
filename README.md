@@ -49,3 +49,13 @@ In the authenticated studio choose **Full body** and a private full-length photo
 Preview replays the same configured recording and alternates speakers. Live calls use the voices set in Settings, initially Cedar and Marin. Address a speaker by name to select them. Otherwise the studio favors switching, with at most two consecutive unaddressed turns per speaker. Only one speaker replies per user turn. The other face uses idle motion. The player sets a bounded gain per live utterance in two-speaker scenes to reduce loudness changes. Live provider calls can incur charges. **Reset Models** also restores the two voice choices.
 
 Bodies and surroundings are still photographs. The composition places animated face tiles and optional clothing over them. Face angles, clothing edges and overlapping people can affect the result. See [full-body asset requirements](ASSETS.md#full-body-scenes).
+
+## My avatars
+
+Each authenticated account has a private collection. Use **My avatars** to create a character from the main avatar. Pick a distinct name, a ready appearance, a voice, a personality and permissions. Starting a character copies the basic choices from the main avatar and starts with a fresh personality prompt. Its record has its own identifier and revision history. Archive or restore characters without erasing their earlier revisions. Neither action changes the main identity.
+
+**Individual** keeps a separate notebook for the main avatar and each saved character. **Shared** uses another notebook for this account alone. Switching does not copy or merge existing notes. Return to the previous mode to reopen its notes. Memory can be paused for a particular character. Remember that enabled conversations can send recent notes to the configured provider. Saved artifacts remain available throughout the account. Avoid placing secrets in either memories or personality text.
+
+Choose a saved character in either full-body slot to use that character’s name, face and voice. A custom speaker uses the slot’s voice setting. The collection size does not change the limit of two active slots or one reply at a time. A withdrawn or hidden appearance must be replaced or made available before the character can use it again. Sharing a prepared appearance does not include any character record or notes. The demo cannot access the collection.
+
+Keep the per-account avatar database, private vault, visibility preferences and library together in backups. These files, including archived revisions, are private and excluded from the source tree.

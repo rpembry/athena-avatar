@@ -262,7 +262,9 @@ def _words(text):
 
 _NOUNS = {
     "model": "profile",
-    "avatar": "profile",
+    "avatar": "persona",
+    "persona": "persona",
+    "character": "persona",
     "face": "profile",
     "look": "profile",
     "profile": "profile",
@@ -320,6 +322,9 @@ def spoken(text):
         for p in profiles.profiles(include_hidden=True)
         if p["status"] == "ready"
     )
+    import personas
+
+    entries.extend(personas.spoken_entries())
     matches = []
     for key, category, name, is_shared in entries:
         title = _words(name)
@@ -331,8 +336,20 @@ def spoken(text):
             or qualified
             and (
                 query in aliases
-                or (category == kind and target and target in aliases)
-                or (_NOUNS.get(last) == category and stem and stem in aliases)
+                or (
+                    (category == kind or first == "avatar" and category == "profile")
+                    and target
+                    and target in aliases
+                )
+                or (
+                    (
+                        _NOUNS.get(last) == category
+                        or last == "avatar"
+                        and category == "profile"
+                    )
+                    and stem
+                    and stem in aliases
+                )
             )
         ):
             matches.append((key, category, name))
