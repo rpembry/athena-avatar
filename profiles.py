@@ -55,7 +55,8 @@ ASSETS = (
 FAILURES = {
     "format": "Upload a single still JPEG, PNG or WebP, at least 256 pixels on each side and up to 24 megapixels.",
     "faces": "This fit needs one visible face. For a photo of two people, open a two-speaker scene and prepare each face separately.",
-    "small": "Try a closer portrait. The face is too small to fit reliably.",
+    "small": "This earlier fit stopped at a small face. Retry to check the original at full resolution. Fine details may look softer.",
+    "detail": "The original lacks enough clear facial detail for a reliable fit. Choose a closer photo or reuse a prepared face in Full body.",
     "angle": "Try a portrait facing the camera.",
     "timeout": "{label} reached the time limit. Review the fit before retrying.",
     "fit": "{label} could not finish this fit. Check the selected backend before retrying.",
@@ -148,7 +149,10 @@ def ready_geometry(folder, state):
         or not 0 < geometry["height"] <= 1920
     ):
         raise ValueError("Invalid portrait geometry")
-    return {k: geometry[k] for k in ("matrix", "box", "width", "height")}
+    result = {k: geometry[k] for k in ("matrix", "box", "width", "height")}
+    if geometry.get("detail_limited") is True:
+        result["detail_limited"] = True
+    return result
 
 
 def data_dir(key):
@@ -233,6 +237,10 @@ def describe(folder):
     )
     if state.get("message") == "faces" and result["status"] == "error" and result["photo_id"]:
         result["face_error"] = True
+    if state["message"] in ("small", "detail") and result["status"] == "error" and result["photo_id"]:
+        result["small_face"] = True
+        if state["message"] == "detail":
+            result["insufficient_detail"] = True
     if result.get("shared"):
         result["backend"] = "shared"
     return result

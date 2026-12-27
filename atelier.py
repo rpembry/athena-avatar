@@ -180,13 +180,13 @@ def _ledger():
     return accounts.current().root / "data" / "design-usage.jsonl"
 
 
-def _record(token, kind, state, usage=None, usd=None, request_id=None, photo=None):
+def _record(token, kind, state, usage=None, usd=None, request_id=None, photo=None, *, size=SIZE):
     row = dict(
         id=token,
         at=datetime.now(UTC).isoformat(),
         model=MODEL,
         kind=kind,
-        size=SIZE,
+        size=size,
         quality=QUALITY,
         state=state,
         usage=usage or {},
@@ -418,9 +418,11 @@ def install(app, host, authorize=None):
             return fail("Confirm this paid image request before creating it.", 403)
         kind, description = data.get("kind"), data.get("description")
         flat = data.get("garment") == "flat"
+        edit = data.get("garment") == "photo"
         if (
-            set(data) - {"kind", "description", "confirm", "garment", "intent"}
-            or ("garment" in data and (not flat or kind != "outfit"))
+            set(data) - {"kind", "description", "confirm", "garment", "intent", "anchor"}
+            or ("anchor" in data) != edit
+            or ("garment" in data and (not (flat or edit) or kind != "outfit"))
             or not isinstance(kind, str)
             or kind not in INSTRUCTIONS
             or not isinstance(description, str)
@@ -436,7 +438,7 @@ def install(app, host, authorize=None):
                 "Enter up to 1,200 characters of design details without links, private codes or attachments.",
                 400,
             )
-        if flat and "@" in description:
+        if (flat or edit) and "@" in description:
             return fail("Use just the clothing details.", 400)
         if lock.locked():
             return fail(
@@ -453,6 +455,9 @@ def install(app, host, authorize=None):
             ):
                 return fail("That order is no longer current. Ask for a new readback.", 403)
             try:
+                if edit:
+                    import tailoring
+                    return reply(await tailoring.create(data["anchor"], description))
                 return reply(await create(kind, description, flat=True) if flat else await create(kind, description))
             except DesignError as err:
                 return fail(str(err), err.status)

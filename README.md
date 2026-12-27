@@ -74,8 +74,24 @@ Choose **My avatars → New couple**. Name the couple, select or upload a privat
 
 Use **On screen** below the video to switch between saved avatars, couples and prepared faces. Finish the current turn and end an active call before switching. The loading indicator names the selection while it opens. A prepared face changes the main avatar's appearance. Choose a saved avatar to load its own voice and personality.
 
-For a couple, name the person who should wear the item. Try “Put a plain black tee on Alex” or “Give Alex a green linen shirt.” If the intended wearer is unclear, answer the follow-up with one speaker's name. Watch the wardrobe status while the item is prepared and applied. The other speaker keeps their outfit. Say “Restore Alex's original outfit” to show the clothes in the source photo again.
+For a couple, name the person who should wear the item. Try “Put a denim jacket on Alex with brass buttons and a green collar.” If the wearer is unclear, answer with one name. The wardrobe status shows progress as the studio prepares, fits and saves the change.
 
-The plain black tee is drawn locally and saved to the private wardrobe without an image charge. An exact saved outfit can also be reused. For a custom design, listen to the readback or review it in chat. Say or type “yes” to authorize one paid image, “no” to cancel, or “make it blue instead” to review a revision. A correction does not order the old version. Say “keep it local” with a wardrobe request to limit the choice to available local options. Voice and conversation services can still incur charges.
+### Editing a saved couple photo
 
-For a new garment in a full-body scene or on a custom avatar, image generation receives a clothing description. Keep private details out of it. The studio fits the garment locally without sending the photo to the image generator. The main template can still use its configured fictional wardrobe reference. The result is an overlay. Pose, perspective, hair and overlapping arms can affect the fit. If the generated garment is clipped or cannot be isolated, the current outfit stays in place. Check usage before trying again because the provider may have billed the image.
+A saved couple can reuse a matching photo version without an image charge when the source, face positions and other speaker’s outfit still match. The studio keeps the original photo. Try “Restore Alex’s original outfit” to request the original clothing. Use “keep it local” to limit a wardrobe request to local options. Conversation and voice services can still incur charges.
+
+**A new photo edit sends the full photo to OpenAI, including both people and the background.** Only use photos of consenting, fully clothed, non-public adults with permission for this transfer. The studio removes embedded metadata, resizes the frame and supplies the clothing description and a mask. Image analysis and face preparation are separate choices.
+
+Review the wearer, description, photo transfer and cost in the current readback. Say or type “yes” to authorize one paid image, “no” to cancel or “make the collar gold instead” to review a revision. An interrupted readback or a correction cannot authorize the earlier version. The studio does not automatically retry a failed edit. A submitted job may still incur charges even when its result cannot be used. Check usage before ordering again.
+
+The studio combines the result locally with the source, checks that every pixel outside the clothing mask matches the decoded source and saves a new private PNG in Photos. It can update the active couple without preparing the two faces again. The mask limits the edited area. Inspect edges near hair, hands and overlapping people. Use a photo with more separation if the boundary is unclear. A saved wardrobe overlay or tint remains a separate option.
+
+### Preparing a distant face
+
+For an earlier small-face error, choose **Review & retry**. Check the source, permission and selected expression worker before you approve. The studio checks the original resolution locally and enlarges a verified crop when enough detail remains. A close crop cannot recover missing detail. If you see **Closer portrait needed**, choose **Upload closer portrait** or **Use a prepared face**. Keep the group photo as the scene and check both face boxes.
+
+For very distant speakers the browser can frame both people more closely. If there is still too little room for animation, choose a closer scene photo or use **Photo only** for a still preview.
+
+### Talk through an idea
+
+Ask “What would you suggest instead?” to invite a new proposal. You can decline a suggestion, accept it, or say “I like it, but make the collar gold.” A correction replaces the proposal. One clear yes after the new readback is enough. When the image is ready, the studio saves and applies it without a second review if the selected couple is still current. Use **Saved photo outfits** to switch among compatible versions. The original couple photo stays in your library.

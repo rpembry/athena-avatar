@@ -1,8 +1,8 @@
 """Conversation-scoped wardrobe targeting and single-use design confirmations.
 
 Only user text or locally transcribed user speech can answer a proposal.
-A tool may propose a design but cannot authorize one. No private image travels
-with the garment specification. Drafts disappear with their conversation.
+A tool may propose a design but cannot authorize one. A saved couple can send its full photo only
+after the transfer and cost have been included in the readback. Drafts disappear with their conversation.
 """
 
 from __future__ import annotations
@@ -17,18 +17,14 @@ import atelier
 import commands
 import library
 import personas
+import styling
+import tailoring
 
 _CLOTH = re.compile(
     r"\b(?:"
     + commands.TERMS["outfit"]
     + r"|t[ -]?shirts?|tees?|polos?|tank tops?|jeans|trousers|pants|shorts|skirts?|leggings|flannel|denim|pullover|raincoat|swimsuit|jersey)\b",
     re.IGNORECASE,
-)
-_YES = re.compile(
-    r"(?:yes|yes please|yes go ahead|yes do it|yes that s right|yes make it|yep|yeah|go ahead|that s right|do it|confirm|sounds good)"
-)
-_NO = re.compile(
-    r"(?:no|no thanks|no thank you|nope|don t|do not|never mind|nevermind|cancel|stop|discard|dismiss|forget it|skip it|no don t|no cancel)(?: (?:it|that|this|the|draft|design|order|image|please))*"
 )
 _EDIT = re.compile(
     r"^(?:(?:actually|instead|no|please|wait|yes but|yes|but|ok|okay)\b[, ]*)*(?:make|change|switch|give|put|use|replace|add|remove|try|with|without|keep|new|different|can|could|i (?:want|would|d)|let s|how about|rather|just|on|for|do)\b"
@@ -182,11 +178,21 @@ class Orders:
         return (
             accounts.current(),
             personas.generation(),
+            copy.deepcopy(getattr(s, "pair", None)),
             copy.deepcopy(s.ensemble) if s.ensemble else (s.persona, s.profile),
         )
 
     def propose(
-        self, s, kind, description, slot=None, *, local=False, force=False, source=None
+        self,
+        s,
+        kind,
+        description,
+        slot=None,
+        *,
+        local=False,
+        force=False,
+        source=None,
+        revised=False,
     ):
         self.pending = self.ticket = None
         names = [p["name"] for p in s.ensemble["slots"]] if s.ensemble else []
@@ -211,6 +217,74 @@ class Orders:
                     if s.profile == "avatar"
                     else "the active avatar"
                 )
+            pair = getattr(s, "pair", None) if paired else None
+            restoring = bool(_RESTORE.search(words(description)))
+            if pair and not source:
+                try:
+                    anchor = tailoring.binding(pair, s.ensemble, slot)
+                    key = "" if restoring else tailoring.style_key(description)
+                    found = tailoring.alternatives(s.ensemble, slot).get(key)
+                except ValueError:
+                    return _notice(
+                        "Reopen the saved photo so I can use the right version."
+                    )
+                if found and (not force or local or restoring):
+                    if found != anchor["photo"]:
+                        return dict(
+                            action="dress",
+                            method="photo",
+                            photo=found,
+                            slot=slot,
+                            target=target,
+                            anchor=anchor,
+                            note=f"I’ll bring back {target}’s {description}.",
+                        )
+                    person = s.ensemble["slots"][slot]
+                    if not person.get("wardrobe") and not person.get("tint"):
+                        return _notice(f"{target} is already wearing that.")
+                    return dict(
+                        action="dress",
+                        method="restore",
+                        slot=slot,
+                        target=target,
+                        note=f"I’ll show {target}’s clothes from the photo.",
+                    )
+                if restoring:
+                    return _notice(
+                        "I don’t have that combination saved. I’ll leave the other outfit alone."
+                    )
+                if not local:
+                    if not accounts.current().paid or accounts.current().demo:
+                        return _notice(
+                            "The photo editor is off for this account. You can still use a saved outfit."
+                        )
+                    if (
+                        not description
+                        or len(description) > 600
+                        or not description.isprintable()
+                    ):
+                        return _notice(
+                            "What would you like them to wear? Give me the main details."
+                        )
+                    cast = getattr(s, "cast", None)
+                    speaker = names[cast["slot"]] if cast else None
+                    note = styling.readback(
+                        target, description, speaker, photo=True, revised=revised
+                    )
+                    msg = self.offer(
+                        s,
+                        "review",
+                        kind,
+                        description,
+                        slot,
+                        target,
+                        note,
+                        False,
+                        force,
+                        None,
+                    )
+                    msg.update(photoEdit=True, anchor=anchor)
+                    return msg
             if paired and _RESTORE.search(words(description)):
                 return {
                     "action": "dress",
@@ -312,6 +386,7 @@ class Orders:
         return msg
 
     def handle(self, s, text, changes, manual=None):
+        s.style_idea = None
         raw = " ".join(text.split())
         normalized = words(raw)
         names = [p["name"] for p in s.ensemble["slots"]] if s.ensemble else []
@@ -324,9 +399,9 @@ class Orders:
             and previous[1] == self.scope(s)
             and incoming.get("review") == previous[2]["review"]
         )
-        ack = _YES.fullmatch(normalized)
+        ack = styling.agree(raw)
         local = bool(_LOCAL.search(normalized))
-        clear_no = _NO.fullmatch(normalized)
+        clear_no = styling.decline(raw)
         if (manual or incoming.get("review") or _CLOTH.search(normalized)) and (
             atelier.SENSITIVE.search(raw) or "@" in raw
         ):
@@ -335,6 +410,12 @@ class Orders:
             if not changes:
                 return _notice("Appearance changes are turned off.")
             if manual == "outfit":
+                if names and getattr(s, "pair", None):
+                    parsed = styling.request(raw, names)
+                    if parsed:
+                        return self.propose(
+                            s, manual, parsed[1], parsed[0], force=True, local=local
+                        )
                 return self.propose(
                     s,
                     manual,
@@ -352,7 +433,7 @@ class Orders:
         if matching:
             _, _, draft, held_local, force, source = previous
             if clear_no or not changes:
-                return {"action": "dismiss", "note": "Cancelled. No image was ordered."}
+                return {"action": "dismiss", "note": "Sure, I’ll leave it as it is."}
             if ack:
                 if not accounts.current().paid or accounts.current().demo:
                     return _notice("Paid designs are disabled for this account.")
@@ -365,7 +446,9 @@ class Orders:
                     "confirm": True,
                     "intent": secrets.token_hex(16),
                 }
-                if draft["flat"]:
+                if draft.get("photoEdit"):
+                    data.update(garment="photo", anchor=copy.deepcopy(draft["anchor"]))
+                elif draft["flat"]:
                     data["garment"] = "flat"
                 self.last = (draft["kind"], draft["description"], draft["target"])
                 self.ticket = (time.monotonic() + 25, accounts.current(), data)
@@ -373,10 +456,49 @@ class Orders:
                     "action": "order",
                     "review": draft["review"],
                     "order": data,
-                    "note": "Confirmed. Creating one image.",
+                    "note": "I’ll get that started.",
                 }
             which = draft["action"] == "which"
             typ = draft["kind"]
+            if typ == "outfit" and getattr(s, "pair", None):
+                slot = styling.wearer(raw, names, draft["slot"])
+                updated = styling.revise(draft["description"], raw, names)
+                if which and slot is None:
+                    self.pending = previous
+                    return draft
+                if not updated:
+                    if local or held_local:
+                        return _notice(
+                            "I’ll keep it local. Which saved outfit would you like?"
+                        )
+                    # A question or request for suggestions goes to the speaking
+                    # avatar. It cannot spend the now-invalidated proposal.
+                    if re.search(
+                        r"\b(?:suggest|ideas?|recommend|how about|what about|what would|what else|what do you think)\b",
+                        normalized,
+                    ):
+                        s.style_idea = dict(
+                            wearer=draft["target"],
+                            design=draft["description"],
+                            slot=draft["slot"],
+                        )
+                        return None
+                    return {
+                        "action": "dismiss",
+                        "note": "Let’s pause there. What would you like instead?",
+                    }
+                return self.propose(
+                    s,
+                    typ,
+                    updated,
+                    slot,
+                    local=local or held_local,
+                    force=force and which,
+                    revised=not which,
+                    source=source
+                    if which and updated == draft["description"]
+                    else None,
+                )
             slot = wearer(normalized, names, draft["slot"]) if typ == "outfit" else None
             desc = spec(raw, names) if typ == "outfit" else raw.rstrip(".!?")
             if which and slot is None:
@@ -386,7 +508,7 @@ class Orders:
                 r"^(?:yes |yeah )?(?:don t|do not|no more|stop|cancel|never mind|forget|not now|never)\b",
                 normalized,
             ):
-                return {"action": "dismiss", "note": "Cancelled. No image was ordered."}
+                return {"action": "dismiss", "note": "Sure, I’ll leave it as it is."}
             if (
                 which
                 or _EDIT.match(normalized)
@@ -441,6 +563,49 @@ class Orders:
             seed = commands.control(raw, s.proposal, changes)
             if seed and seed["action"] == "info":
                 return seed
+        if names and getattr(s, "pair", None):
+            request = styling.request(raw, names)
+            if request:
+                if not changes:
+                    return _notice("Outfit changes are turned off.")
+                slot, details = request
+                return self.propose(
+                    s,
+                    "outfit",
+                    details,
+                    slot,
+                    local=local,
+                    force=bool(_NEW.search(normalized)) and not local,
+                )
+            if not clothing and re.match(
+                r"^(?:(?:actually|please) )?(?:change|make|add|drop|remove|switch|replace|turn) (?:the |a |an )?(?:collar|lapels?|buttons?|rhinestones?|studs?|sleeves?|cuffs?|trim|hem|zipper|pockets?)\b",
+                normalized,
+            ):
+                # A visible saved photo is durable context for a follow-up.
+                # Do not infer a wearer from a stale proposal or another scene.
+                _, styles = tailoring.versions(s.ensemble)
+                slot = styling.wearer(raw, names)
+                candidates = [
+                    i
+                    for i, v in enumerate(styles)
+                    if v
+                    and not s.ensemble["slots"][i].get("wardrobe")
+                    and (slot is None or i == slot)
+                ]
+                if len(candidates) == 1 and changes:
+                    index = candidates[0]
+                    update = styling.revise(styles[index], raw, names)
+                    if update:
+                        return self.propose(s, "outfit", update, index, local=local)
+                return _notice(
+                    "Which outfit should I change? Tell me who’s wearing it and what to adjust."
+                )
+            if clothing and not (explicit and _RESTORE.search(normalized)):
+                if local:
+                    return _notice(
+                        "I’ll keep it local. Which saved outfit and who should wear it?"
+                    )
+                return None
         if names and explicit:
             if not changes:
                 return _notice("Outfit changes are turned off.")

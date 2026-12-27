@@ -2,6 +2,8 @@
 
 import re
 import threading
+
+import styling
 from deployment import workdir
 
 import numpy as np
@@ -10,9 +12,15 @@ from scipy.signal import resample_poly
 _LOCK = threading.Lock()
 _MODEL = None
 _SENSITIVE = re.compile(
-    r"\b(?:approve|permission|yes|yeah|yep|go ahead|confirm|sounds good|do it|that.s right|hide|unhide|reveal|show again)\b",
+    r"\b(?:approve|permission|yes|yeah|yep|go ahead|go for it|confirm|sounds good|do it|that.s right|hide|unhide|reveal|show again)\b",
     re.I,
 )
+
+
+def _strict(text):
+    # Check the same normalized cues used for an actual purchase, including
+    # contractions and punctuation that may differ between ASR engines.
+    return styling.agree(text) or bool(_SENSITIVE.search(text))
 
 
 def _recognized(segments):
@@ -22,7 +30,7 @@ def _recognized(segments):
     text = " ".join(part.text.strip() for part in speech)
     if not re.search(r"[a-z0-9]", text, re.I):
         return ""
-    action = bool(_SENSITIVE.search(text))
+    action = _strict(text) or any(_strict(part.text) for part in speech)
     for part in speech:
         if (
             not (part.avg_logprob >= (-0.78 if action else -1.1))
@@ -40,7 +48,7 @@ def _context(speakers):
         name
         for name in speakers[:2]
         if re.fullmatch(r"[\w' .’-]{1,48}", name)
-        and not _SENSITIVE.search(name)
+        and not _strict(name)
         and not re.search(r"\b(?:no|cancel|stop|okay|ok)\b", name, re.I)
     ]
     return (

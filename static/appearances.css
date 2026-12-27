@@ -24,6 +24,10 @@
 .jobInfo {display:flex;flex-direction:column;gap:3px}
 #jobs .projectCard img {max-width:82px;aspect-ratio:1;object-fit:cover}
 #jobs h2 {font-size:18px}
+#jobs .faceRecovery {flex-wrap:wrap;gap:10px}
+#jobs .faceRecovery .jobInfo {flex:1 1 min(210px,100%)}
+#jobs .faceRecovery .actions {flex:1 1 100%;margin:0;min-width:0}
+#jobs .faceRecovery button {white-space:normal;min-height:40px}
 #proposalDescription {white-space:pre-wrap}
 #studio:fullscreen #proposal {max-height:36vh;overflow:auto}
 @media(max-width:720px){

@@ -199,6 +199,78 @@ def _detect(image):
     return sorted(result, key=lambda b: (b["x"], b["y"]))
 
 
+def _corresponds(a, b):
+    # A crop must rediscover the same face at the selected location. Never
+    # switch to a different face just because it looks clearer or larger.
+    common = _intersect(a, b)
+    union = _intersect(a, a) + _intersect(b, b) - common
+    return union > 0 and common >= 0.60 * union
+
+
+def _focus(image, selected, others, detect):
+    """One bounded local crop and recheck, with a map back to source pixels.
+
+    `selected` and `others` are native pixel rectangles. `detect` returns
+    rectangles on the crop, without limiting how many it can return.
+    """
+    l, t, r, b = selected
+    w, h = r - l, b - t
+    if min(w, h) < 44:
+        raise ValueError("detail")
+    if min(w, h) < 112:
+        # Interpolation cannot create missing features. Require contrast and
+        # actual local edges in the original face before magnifying it.
+        raw = np.asarray(image.crop(tuple(selected)).convert("L"), dtype=np.float32)
+        if raw.std() < 9 or max(np.diff(raw, axis=i).std() for i in (0, 1)) < 3:
+            raise ValueError("detail")
+    for padding in (0.86, 0.68, 0.52, 0.40, 0.30, 0.20):
+        dx = max(w * padding, (86 - w) / 2)
+        dy = max(h * padding, (86 - h) / 2)
+        rect = (
+            max(0, math.floor(l - dx)),
+            max(0, math.floor(t - dy * 0.95)),
+            min(image.width, math.ceil(r + dx)),
+            min(image.height, math.ceil(b + dy * 1.05)),
+        )
+        if not any(_intersect(rect, other) for other in others):
+            break
+    else:
+        raise ValueError("faces")
+    left, top, right, bottom = rect
+    cw, ch = right - left, bottom - top
+    if min(cw, ch) < 86:
+        raise ValueError("detail")
+    zoom = min(3, 1920 / max(cw, ch), max(1, 160 / min(w, h), 256 / min(cw, ch)))
+    size = (round(cw * zoom), round(ch * zoom))
+    if min(size) < 256:
+        raise ValueError("detail")
+    crop = image.crop(rect).resize(size, Image.Resampling.LANCZOS)
+    found = detect(crop)
+    if len(found) > 1:
+        raise ValueError("faces")
+    if not found:
+        raise ValueError("detail")
+    x0, y0, x1, y1 = found[0]
+    sx, sy = cw / crop.width, ch / crop.height
+    actual = (left + x0 * sx, top + y0 * sy, left + x1 * sx, top + y1 * sy)
+    if min(x1 - x0, y1 - y0) < 112 or not _corresponds(selected, actual):
+        raise ValueError("detail")
+    # Pixel-center convention for Lanczos resampling. A tile's position must
+    # still be measured in the original photograph, not the magnified crop.
+    inverse = np.array(
+        [[sx, 0, left + (sx - 1) / 2], [0, sy, top + (sy - 1) / 2], [0, 0, 1]],
+        dtype=np.float32,
+    )
+    return crop, actual, inverse
+
+
+def _save_crop(isolated):
+    out = io.BytesIO()
+    isolated.info.clear()
+    isolated.save(out, "JPEG", quality=96, subsampling=0)
+    return out.getvalue()
+
+
 def _isolate(image, selection, faces):
     width, height = image.size
     target = _edges(selection, width, height)
@@ -214,11 +286,11 @@ def _isolate(image, selection, faces):
     overlap = _intersect(face, target)
     if overlap < 0.55 * w * h or overlap < 0.30 * _intersect(target, target):
         raise ValueError("Align the selection with the face before saving.")
-    if min(w, h) < 112:
-        raise ValueError("Choose a higher-resolution photograph with a larger face.")
     # Include hair above and shoulders below. If a neighbor is close, trim
     # margins, never the selected face. Do not pad using invented pixels.
     for scale in (1, 0.8, 0.6, 0.4, 0.25):
+        if min(w, h) < 112:
+            break
         dx = max(0.52 * w * scale, (256 - w) / 2)
         dy = max(0.53 * h * scale, (256 - h) / 2)
         rect = (
@@ -241,11 +313,20 @@ def _isolate(image, selection, faces):
         found = second[0]
         if min(found["w"] * isolated.width, found["h"] * isolated.height) < 112:
             break
-        out = io.BytesIO()
-        isolated.info.clear()
-        isolated.save(out, "JPEG", quality=96, subsampling=0)
-        return out.getvalue()
-    raise ValueError("Choose a larger, more separated face with room around it.")
+        return _save_crop(isolated)
+
+    def detect(crop):
+        return [_edges(f, *crop.size) for f in _detect(crop)]
+
+    try:
+        cropped, _, _ = _focus(image, face, [f for f in detected if f is not face], detect)
+    except ValueError as exc:
+        if str(exc) == "faces":
+            raise ValueError("Select a face with more room between people.") from None
+        raise ValueError(
+            "This crop lacks clear facial detail. Choose a closer photo or use a prepared face."
+        ) from None
+    return _save_crop(cropped)
 
 
 def _process(key, selection):

@@ -91,6 +91,7 @@
   let pairMode=false,saved=null,stale=false,saving=false,dirty=false;
   let source=null, index=0, active=null, preview=false, displayed=[], rendering=false, busy=false, epoch=0, detected=false;
   let editVersion=0,shownVersion=-1,outfitVersion=0,finishRender=null;
+  let menuVersion=0,photoMenu=null;
   const permitted=()=>source&&$('fullRights').checked;
   const guarded=(fn)=>async()=>{
     if(busy)return;
@@ -136,6 +137,7 @@
     const outfits=gallery.looksForStudio().filter(p=>p.type==='outfit');
     const choice=p=>[p.id,p.name+(p.shared?' · Shared':'')];
     if(source&&!photos.some(p=>p.id===source.id)){revoke(source.id);return}
+    if(photoMenu?.choices.some(c=>!photos.some(p=>p.id===c.photo)))refreshPhotoMenu();
     for(const s of displayed){
       if(s.persona&&!avatarOptions().some(p=>p.id===s.persona&&p.profile===s.profile&&p.name===s.name)){revoke(s.persona);return}
       if(s.profile&&s.profile!=='avatar'&&!profiles.some(f=>f.id===s.profile)){revoke(s.profile);return}
@@ -188,6 +190,7 @@
   }
   function edit(){
     ++editVersion;dirty=true;
+    clearPhotoMenu();
     if(active||preview) status('Changes are staged. Preview again or choose Use scene to apply.');
   }
   function move(cx,cy,w=boxes[index].w,h=boxes[index].h){
@@ -208,6 +211,7 @@
     return on;
   }
   function clearStage(){
+    clearPhotoMenu();
     if(!active&&!preview&&!rendering)return;
     rendering=false;
     finishRender?.();
@@ -377,6 +381,7 @@
     if(!pair?.available){revoke(saved.id);return}
     if(pair.revision>saved.revision){
       stale=true;
+      clearPhotoMenu();
       check();status('This couple changed elsewhere. Reopen it in My avatars.',true);
     }
   }
@@ -406,6 +411,7 @@
         banner.firstElementChild.textContent=saved.name;window.personas.voiceLabel();
         status('Saved in My avatars. The selected voices apply on the next live turn. Preview replays the same recording.');
       }else status('Saved in My avatars. Choose Use scene to apply this couple.');
+      refreshPhotoMenu();
     }finally{saving=false;check()}
   }
   function stageScene(animate,newChat=false){
@@ -417,6 +423,7 @@
       const finish=()=>{if(finishRender===finish){finishRender=null;done?.()}};
       finishRender=finish;
       try{
+        clearPhotoMenu();
         rendering=true;status('Loading the scene…');
         try{
           if(animate)await fullframe.activate(source,people);
@@ -432,6 +439,7 @@
         const label=(saved&&!dirty)?saved.name:people.map(s=>s.name).join(' & ');
         banner.firstElementChild.textContent=(preview?'Preview · ':'')+label;
         shownVersion=editVersion;window.personas.voiceLabel();
+        refreshPhotoMenu();
         const hint=document.querySelector('meta[name="studio-paid"]')?.content==='no'
           ?'Preview uses the same recorded voice. Live calls are unavailable on this account.'
           :'Preview uses the same configured recording. Start a call to hear the selected voices.';
@@ -446,29 +454,107 @@
     if(!active||busy||saving||stale||!permitted()||rendering||shownVersion!==editVersion||saved&&dirty)return null;
     const slot=typeof which==='string'?active.slots.findIndex(p=>p.name===which):which;
     if(!Number.isInteger(slot)||!active.slots[slot])return null;
-    return Object.freeze({scene:active,slot,name:active.slots[slot].name,pair:saved,version:shownVersion});
+    return Object.freeze({scene:active,slot,name:active.slots[slot].name,pair:saved,version:shownVersion,
+      photoId:source.id,pairRevision:saved?.revision});
   }
   function outfitCurrent(t){
     return !!t&&!!active&&active===t.scene&&active.slots[t.slot]?.name===t.name&&
+      active.photo===t.photoId&&source?.id===t.photoId&&saved?.revision===t.pairRevision&&
       saved===t.pair&&!stale&&!rendering&&permitted()&&t.version===editVersion;
   }
-  async function applyOutfit(target,photo,{current=()=>true,progress=()=>{}}={}){
+  function applyOutfit(target,photo,options){
+    return applyChange(target,photo,false,options);
+  }
+  function applyPhoto(target,photo,options){
+    return applyChange(target,photo,true,options);
+  }
+  function clearPhotoMenu(){
+    ++menuVersion;
+    if(photoMenu?.progress&&$('wardrobeProgress')?.querySelector('span')?.textContent===photoMenu.progress)
+      window.makeover?.wardrobeProgress?.('');
+    photoMenu?.label.remove();
+    photoMenu=null;
+  }
+  async function refreshPhotoMenu(){
+    clearPhotoMenu();
+    const panel=$('playingCouple'),pair=saved,scene=active,version=menuVersion;
+    if(!panel||!pair||!scene||scene.slots.length!==2||pair.scene?.photo!==scene.photo)return;
+    const current=()=>version===menuVersion&&active===scene&&pair===saved&&source?.id===scene.photo&&
+      !dirty&&!stale&&!rendering&&shownVersion===editVersion&&permitted();
+    if(!current())return;
+    let data;
+    try{data=await gallery.request('/tailoring/'+encodeURIComponent(pair.id))}
+    catch{return} // An unavailable wardrobe must not prevent a call.
+    if(!current()||data?.revision!==pair.revision||!Array.isArray(data.choices))return;
+    const available=new Set(gallery.fullPhotos().map(p=>p.id));
+    const choices=data.choices.filter(c=>slots.includes(c?.slot)&&available.has(c.photo)&&
+      c.photo!==scene.photo&&typeof c.label==='string'&&c.label.trim());
+    if(!choices.length)return;
+    const label=document.createElement('label'),menu=document.createElement('select');
+    label.append('Saved photo outfits',menu);
+    menu.id='photoWardrobe';
+    menu.add(new Option('Choose an outfit…',''));
+    menu.options[0].disabled=true;
+    choices.forEach((c,i)=>menu.add(new Option(scene.slots[c.slot].name+' · '+c.label,String(i))));
+    menu.selectedIndex=0;
+    menu.onchange=async()=>{
+      const choice=choices[menu.value];
+      menu.value='';
+      if(!choice||menu.disabled||panel.hidden||!current())return;
+      const target=outfitTarget(choice.slot);
+      if(!target){status('Finish the current scene change first.',true);return}
+      const photo=gallery.fullPhotos().find(p=>p.id===choice.photo);
+      if(!photo){refreshPhotoMenu();status('That photo is no longer available.',true);return}
+      menu.disabled=true;
+      window.makeover?.clearQueue?.();
+      if(window.makeover?.proposal?.()?.target)window.makeover.clear();
+      const progress=message=>{
+        if(!current())return;
+        photoMenu.progress=message;
+        window.makeover?.wardrobeProgress?.(message);
+      };
+      try{
+        await applyPhoto(target,photo,{current,progress});
+        if(saved?.id===pair.id&&active?.photo===choice.photo)
+          window.makeover?.wardrobeProgress?.(target.name+'’s saved outfit applied. No image charge.',true);
+      }catch(e){
+        if(!current())return;
+        const message=e instanceof TypeError?'Connection lost. Reopen the couple to check the photo.':e.message;
+        status(message,true);
+        window.makeover?.wardrobeProgress?.(message,true);
+        menu.disabled=false;
+      }
+    };
+    photoMenu={label,choices};
+    panel.append(label);
+  }
+  async function applyChange(target,photo,replace,{current=()=>true,progress=()=>{}}={}){
     if(busy||saving)throw Error('Finish the current scene change first.');
-    const request=++outfitVersion,id=photo===null?'':photo?.id;
+    const id=photo===null?'':photo?.id;
+    let request=outfitVersion,nextPhoto;
     function verify(){
       if(request!==outfitVersion||!outfitCurrent(target)||!current())
         throw Error('The scene or request changed. No new outfit was applied.');
-      if(photo!==null&&!gallery.looksForStudio().some(p=>p.type==='outfit'&&p.id===id))
+      if(replace){
+        const photos=gallery.fullPhotos();
+        nextPhoto=photos.find(p=>p.id===id);
+        if(!nextPhoto||!id||id===target.photoId||!photos.some(p=>p.id===target.photoId))
+          throw Error('Choose a new private edit of the active photo.');
+      }else if(photo!==null&&!gallery.looksForStudio().some(p=>p.type==='outfit'&&p.id===id))
         throw Error('That outfit is no longer available.');
     }
     verify();
+    request=++outfitVersion;
     const {name,slot}=target;
-    const people=active.slots.map((s,i)=>i===slot?{...s,wardrobe:id,tint:''}:s);
-    const scene={...active,slots:people};
-    progress(id?'Fitting the outfit on '+name+'…':'Restoring the original outfit on '+name+'…');
+    const wardrobe=replace?'':id;
+    const people=active.slots.map((s,i)=>i===slot?{...s,wardrobe,tint:''}:s);
+    const scene={...active,photo:replace?id:target.photoId,slots:people};
+    progress(replace?'Loading the edited photo for '+name+'…':
+      id?'Fitting the outfit on '+name+'…':'Restoring the original outfit on '+name+'…');
     // Prepare off-screen while the existing scene keeps talking. Recheck the
     // request after loading and before touching the saved pair or shown frame.
-    const commit=await fullframe.prepareOutfit(slot,people[slot]);
+    const commit=replace?await fullframe.preparePhoto(target.photoId,nextPhoto,people,slot):
+      await fullframe.prepareOutfit(slot,people[slot]);
     verify();
     if(busy||saving)throw Error('Finish the current scene change first.');
     const version=epoch;
@@ -481,15 +567,29 @@
         result=await gallery.request('/couples',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({action:'edit',id:saved.id,revision:saved.revision,name:saved.name,scene})});
         verify();
+        if(result.item?.id!==saved.id||result.item.revision!==saved.revision+1||result.item.scene?.photo!==scene.photo)
+          throw Error('This couple changed. Reopen the latest version.');
       }
-      commit();
+      const pic=commit();
       if(result)saved=result.item;
+      if(replace){
+        source=nextPhoto;
+        $('fullMap').style.setProperty('--photo-ratio',pic.naturalWidth/pic.naturalHeight);
+        // Reuse the already decoded private photo in the editor. Avoid a
+        // second download through the authenticated, no-store image route.
+        const old=$('fullImage');
+        pic.id=old.id;pic.alt=old.alt;pic.draggable=false;
+        old.replaceWith(pic);
+      }
       displayed=people;active=scene;
       tints[slot]='';field('Tint',slot).value='#446681';
-      refresh();field('Fit',slot).value=id;draw();
+      refresh();field('Fit',slot).value=wardrobe;
+      if(replace)$('fullPhoto').value=source.id;
+      draw();
       if(result)window.makeover.savedCouples(result.items);
       status(name+'’s outfit changed.'+(result?' Saved in My avatars.':''));
       if(result)window.personas?.savedCouples?.(result.items);
+      refreshPhotoMenu();
       return {name,saved:!!result};
     }finally{
       if(version===epoch){saving=busy=$('fullInputs').disabled=false;check()}
@@ -580,5 +680,5 @@
   map.onlostpointercapture=()=>{drag=null};
   window.addEventListener('avatar-settings',refresh);
   window.ensemble={open,exit,leave,activeCouple:()=>active&&!dirty&&shownVersion===editVersion?saved?.id:null,sceneLabel:()=>banner.firstElementChild.textContent,
-    cancelBusy:()=>busy,outfitTarget,outfitCurrent,applyOutfit,revoke,refresh,speaker,couple,checkCouples,previewing:()=>preview||rendering,context:()=>active};
+    cancelBusy:()=>busy,outfitTarget,outfitCurrent,applyOutfit,applyPhoto,revoke,refresh,speaker,couple,checkCouples,previewing:()=>preview||rendering,context:()=>active};
 })();

@@ -8,6 +8,7 @@ os.umask(0o077)
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from deployment import workdir
+from body import _corresponds, _focus
 
 WORK = workdir()
 sys.path.insert(1, str(WORK / "motion"))
@@ -47,6 +48,39 @@ def reject(reason):
     raise ValueError(reason)
 
 
+def _registration(pic, rgb, reg):
+    """Use the full frame for display and native detail for a distant face."""
+    detector = reg.source2info.insightface_det
+    h, w = rgb.shape[:2]
+    boxes, _ = detector(rgb, max_num=0)
+    if len(boxes) != 1:
+        reject("faces")
+    box = boxes[0, :4]
+    if min(box[2:] - box[:2]) >= 112:
+        return rgb, box, None, False
+
+    def detect(image):
+        detected, _ = detector(np.asarray(image), max_num=0)
+        bounds = np.array([image.width, image.height] * 2)
+        return [np.clip(row[:4], 0, bounds) for row in detected]
+
+    native = detect(pic)
+    if len(native) != 1:
+        reject("faces" if native else "detail")
+    original = native[0]
+    sx, sy = w / pic.width, h / pic.height
+    scales = np.array([sx, sy] * 2)
+    if not _corresponds(box, original * scales):
+        reject("detail")
+    crop, actual, back = _focus(pic, original, [], detect)
+    display = np.array(
+        [[sx, 0, (sx - 1) / 2], [0, sy, (sy - 1) / 2], [0, 0, 1]],
+        dtype=np.float32,
+    )
+    limited = min(original[2:] - original[:2]) < 112
+    return np.asarray(crop), actual * scales, display @ back, bool(limited)
+
+
 def prepare(folder):
     cv2.setNumThreads(1)
     cfg = parse_cfg(str(WORK / "cpu.pkl"), str(WORK / "models/ditto_onnx"))
@@ -67,12 +101,8 @@ def prepare(folder):
     h, w, _ = check_resize(*rgb.shape[:2], 1920)
     rgb = cv2.resize(rgb, (w, h))
     reg = AvatarRegistrar(**cfg[0])
-    boxes, _ = reg.source2info.insightface_det(rgb, max_num=0)
-    if len(boxes) != 1:
-        reject("faces")
-    if min(boxes[0, 2:4] - boxes[0, :2]) < 112:
-        reject("small")
-    face = reg.source2info(rgb, crop_scale=1.95, crop_vy_ratio=-0.075)
+    fitting, box, back, limited = _registration(pic, rgb, reg)
+    face = reg.source2info(fitting, crop_scale=1.95, crop_vy_ratio=-0.075)
     x = face["x_s_info"]
     if (
         abs(bin66_to_degree(x["yaw"]).item()) > 36
@@ -103,6 +133,8 @@ def prepare(folder):
     poses, projector, X = train(x, bind, motion)
     features = face["f_s"]
     matrix = face["M_c2o"]
+    if back is not None:
+        matrix = back @ matrix
     np.savez(folder / "identity.npz", features=features, transform=matrix)
     write_packet(
         folder / "controls.f32",
@@ -123,7 +155,8 @@ def prepare(folder):
             matrix=matrix[:2, :].T.ravel().tolist(),
             width=w,
             height=h,
-            box=boxes[0, :4].tolist(),
+            box=box.tolist(),
+            detail_limited=limited,
         ),
     )
 
@@ -133,6 +166,6 @@ if __name__ == "__main__":
     try:
         prepare(folder)
     except ValueError as e:
-        if str(e) in ("faces", "angle", "format", "small"):
+        if str(e) in ("faces", "angle", "format", "small", "detail"):
             write_json(folder / "rejected.json", dict(reason=str(e)))
         raise

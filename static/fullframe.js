@@ -21,14 +21,30 @@ window.fullframe=(()=>{
   function bounds(slot,rect) {
     return {x:rect.x+slot.x*rect.w,y:rect.y+slot.y*rect.h,w:slot.w*rect.w,h:slot.h*rect.h};
   }
-  function fit(i){
+  function fit(i,slots){
     const scale=Math.min(W/i.naturalWidth,H/i.naturalHeight);
     const w=i.naturalWidth*scale,h=i.naturalHeight*scale;
-    return {x:(W-w)/2,y:(H-h)/2,w,h};
+    const full={x:(W-w)/2,y:(H-h)/2,w,h};
+    const needsMotion=slots.filter(s=>s.profile);
+    if(!needsMotion.some(s=>s.w*w<12||s.h*h<16))return full;
+    // A distant subject can have enough source detail but be reduced to a
+    // few pixels on the stage. Frame both people together, preserving aspect
+    // ratio, the stored face boxes, headroom and space for full-length bodies.
+    const left=Math.max(0,Math.min(...slots.map(s=>s.x-2.5*s.w)));
+    const right=Math.min(1,Math.max(...slots.map(s=>s.x+3.5*s.w)));
+    const top=Math.max(0,Math.min(...slots.map(s=>s.y-s.h)));
+    const bottom=Math.min(1,Math.max(...slots.map(s=>s.y+10*s.h)));
+    const zoom=Math.min(3,1/scale,W/(w*(right-left)),H/(h*(bottom-top)));
+    if(zoom<1||needsMotion.some(s=>s.w*w*zoom<12||s.h*h*zoom<16)){
+      throw Error('There is too little room for facial motion. Try a closer scene photo with everyone in view, or select Photo only for a still preview.');
+    }
+    const place=(stage,size,center)=>size<=stage?(stage-size)/2:
+      Math.min(0,Math.max(stage-size,stage/2-size*center));
+    return {x:place(W,w*zoom,(left+right)/2),y:place(H,h*zoom,(top+bottom)/2),w:w*zoom,h:h*zoom};
   }
   function region(rect,people,i){
     const p=people[i],x=p.x+p.w/2;
-    let left=rect.x,right=left+rect.w;
+    let left=Math.max(0,rect.x),right=Math.min(W,rect.x+rect.w);
     for(const q of people){
       if(q===p)continue;
       const mid=(x+q.x+q.w/2)/2;
@@ -83,7 +99,7 @@ window.fullframe=(()=>{
   async function flatTop(g,pic,rect,people,i,slot,alpha){
     const p=people[i],cx=p.x+p.w/2,neck=p.y+p.h;
     const {left,right}=region(rect,people,i);
-    const limit=rect.y+rect.h,top=neck-.075*p.h;
+    const limit=Math.min(H,rect.y+rect.h),top=neck-.075*p.h;
     if(limit-neck<p.h*.45||cx-left<p.w*.45||right-cx<p.w*.45)
       throw Error('Choose a photo showing separate faces and more of the upper body.');
     const cloth=await image('/library/'+slot.wardrobe+'/image');
@@ -276,8 +292,7 @@ window.fullframe=(()=>{
     const version=++revision;
     const pic=await image('/library/'+photo.id+'/image');
     check(version);
-    const rect=fit(pic),people=slots.map(p=>bounds(p,rect));
-    if(people.some(p=>p.w<12||p.h<16))throw Error('Faces are too small. Use a closer photo.');
+    const rect=fit(pic,slots),people=slots.map(p=>bounds(p,rect));
     if(people.length===2){
       const [a,b]=people;
       if(Math.min(a.x+a.w,b.x+b.w)>Math.max(a.x,b.x)&&Math.min(a.y+a.h,b.y+b.h)>Math.max(a.y,b.y))
@@ -329,7 +344,44 @@ window.fullframe=(()=>{
       state.still=g.canvas;
     };
   }
-  return {paint,prepareOutfit, starter:seq=>starter=seq, speaker:slot=>voice=slot,
+  // A photo edit replaces the background under the existing face tiles.
+  // The old frame remains playable until the caller has saved this revision.
+  async function preparePhoto(sourceId,photo,slots,i){
+    const state=current,version=revision;
+    if(!state?.animated||state.photo!==sourceId||!state.people[i]||state.people.length!==slots.length)
+      throw Error('The original scene is no longer active.');
+    const {still,rect,people}=state;
+    function verify(){
+      check(version);
+      if(state!==current||state.photo!==sourceId||state.still!==still)
+        throw Error('The scene changed before the edited photo was ready.');
+    }
+    const pic=await image('/library/'+photo.id+'/image');
+    verify();
+    if(pic.naturalWidth!==state.pic.naturalWidth||pic.naturalHeight!==state.pic.naturalHeight)
+      throw Error('The edited photo must match the original framing.');
+    const g=surface();
+    g.fillStyle='#101614';g.fillRect(0,0,W,H);
+    g.drawImage(pic,rect.x,rect.y,rect.w,rect.h);
+    // Preserve the other person's overlay exactly. Rebuilding it with a new
+    // silhouette could shift its boundary even where no pixels were edited.
+    for(const [j,person] of slots.entries()){
+      if(j===i||(!person.wardrobe&&!person.tint))continue;
+      const {left,right}=region(rect,people,j);
+      const start=Math.round(left),width=Math.round(right)-start;
+      g.drawImage(still,start,0,width,H,start,0,width,H);
+    }
+    return ()=>{
+      verify();
+      // Invalidate old in-flight mask work, but keep the same speaker, live
+      // mouth and both idle decoders. The next paint sees the new still.
+      ++revision;
+      state.alpha?.close();
+      Object.assign(state,{still:g.canvas,pic,photo:photo.id,alpha:null});
+      return pic;
+    };
+  }
+  return {paint,prepareOutfit,preparePhoto, starter:seq=>starter=seq, speaker:slot=>voice=slot,
     activate:(p,s)=>open(p,s,true),preview:(p,s)=>open(p,s,false),
     exit:async()=>{++revision;close(current);current=null;voice=null;if(loaded)window.studio.paint(tile)}};
 })();

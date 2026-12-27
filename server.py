@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import hashlib
-import accounts, catalog, personas, couples, sharing
+import accounts, catalog, personas, couples, sharing, tailoring
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -153,7 +153,7 @@ class Session(direction.Director):
         self.ws = ws
         self.service = service
         self.voice = Voice(self.emit, ledger())
-        self.cast = self.ensemble = self._scene_key = None
+        self.cast = self.ensemble = self.pair = self._scene_key = None
         self.voices = {}
         self.persona = "main"
         self.persona_name = None
@@ -184,7 +184,7 @@ class Session(direction.Director):
         version = 0 if self.account.demo else personas.generation()
         if scene:
             tag = (
-                version, scene["photo"],
+                version, (self.pair["id"], tailoring.versions(scene)[0]) if self.pair else scene["photo"],
                 tuple((s.get("persona"), s["name"], s["profile"], s.get("voice")) for s in scene["slots"]),
             )
         else:
@@ -429,6 +429,8 @@ class Session(direction.Director):
         self.request_text = text
         command = self.orders.handle(self, text, settings["changes"], self.manual)
         if not command:
+            if getattr(self,"style_idea",None):
+                await self.send("control",action="info",note="Let’s try another idea.")
             return False
         speak = bool(account.paid and mode == "audio" and not command.get("local")
                      and command["action"] in ("review", "which", "dismiss"))
@@ -637,11 +639,14 @@ class Session(direction.Director):
             person = personas.get(self.persona)
             if person["profile"] != msg.get("profile", "avatar"):
                 raise ValueError("Refresh the saved appearance.")
-        self.ensemble = None
+        self.ensemble = self.pair = None
         if msg.get("ensemble") is not None:
             if kind not in ("sample", "text", "audio") or self.account.demo:
                 raise ValueError("This scene cannot run here.")
             self.ensemble = body.validate(msg["ensemble"])
+            if msg.get("pair") is not None:
+                tailoring.binding(msg["pair"], self.ensemble, 0)
+                self.pair = msg["pair"]
         self.profile = (
             str(msg.get("profile", "avatar"))
             if not self.ensemble
@@ -936,6 +941,7 @@ def studio(host, model, models, pool, speech, sample):
     app = web.Application(client_max_size=13 * 1024**2, middlewares=[private])
     personas.install(app, host)
     couples.install(app, host)
+    tailoring.install(app, host)
     sharing.install(app, host, lambda key: changed(app[SERVICE], personal=key))
     body.install(app, host)
     catalog.install(app, host)

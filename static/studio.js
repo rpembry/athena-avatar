@@ -545,7 +545,11 @@ function send(mode, data, designKind) {
   if (mode === 'audio') obj.pcm = data;
   Object.assign(obj,window.studio.context(mode));
   const cast = window.ensemble?.context();
-  if (cast) {obj.ensemble = cast;turn.paired=cast.slots.length===2;}
+  if (cast) {
+    obj.ensemble = cast;turn.paired=cast.slots.length===2;
+    const pair=window.ensemble.outfitTarget(0)?.pair;
+    if(pair)obj.pair={id:pair.id,revision:pair.revision};
+  }
   else if (window.personas?.active()) obj.persona=window.personas.active();
   if (turn.proposal) {
     const {kind,code,generated,backend,review,heard}=turn.proposal;

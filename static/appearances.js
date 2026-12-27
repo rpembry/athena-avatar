@@ -66,23 +66,26 @@ window.makeover=(()=>{
   function show(item){
     clear();
     const p=item.photo,compute=engine(item.backend);
+    const small=item.retry?.small_face;
     proposal=item;
     $('fitComputeLabel').hidden=$('portraitLabel').hidden=$('proposalImage').hidden=false;
-    $('proposalDescription').textContent=item.crop?'':'One person? Approve a single face below. For two, choose Use two speakers.';
+    $('proposalDescription').textContent=small?
+      'After permission, the studio will check the original at full resolution and zoom in on the face locally. The result may look softer. A closer portrait gives clearer expressions.':
+      item.crop?'':'One person? Approve a single face below. For two, choose Use two speakers.';
     $('rightsLine').hidden=item.generated;
     $('editDraft').hidden=true;
-    $('pairPhoto').hidden=!!item.crop;
+    $('pairPhoto').hidden=!!(item.crop||small);
     $('approve').disabled=true;
     $('proposal').hidden=false;
     {
       populate($('fitCompute'),item.backend);
       const paid=item.backend==='modal';
       if(paid)item.code=freshCode();
-      $('proposalTitle').textContent=item.character==='guest'?'Preview guest':'Preview appearance';
+      $('proposalTitle').textContent=small?'Retry with the original photo':item.character==='guest'?'Preview guest':'Preview appearance';
       $('terms').textContent=(compute?.message||'Compute unavailable.')+' '+(paid?
         'Send derived, identifiable facial data to Modal for one paid GPU job. Reserve $'+compute?.budget_usd+' from the configured budget. This estimate is separate from model API charges. Cancelling may still incur costs.':
         'Expression rendering can take several minutes. Your current face stays active.');
-      $('approve').textContent=paid?'Approve paid Modal fit':'Approve & prepare';
+      $('approve').textContent=paid?'Approve paid Modal fit':small?'Approve & retry':'Approve & prepare';
       $('phrase').textContent=enabled(compute)?'Say or type “'+(item.generated?'Please approve ':'I have permission, approve ')+(paid?'paid Modal fitting '+item.code:compute.label+' fitting')+'”':'Select an available backend.';
       $('portraitName').value=item.retry?.name||item.label||p.name.replace(/^Avatar appearance · /i,'').slice(0,48);
       $('portraitName').readOnly=!!item.retry;
@@ -116,11 +119,18 @@ window.makeover=(()=>{
     if(existing?.status==='ready'){clear();status('Already prepared. Choose '+existing.name+' in Appearance.');return}
     if(existing&&pending(existing)){status('Already being prepared.');return}
     clear();
+    const prior=retry||existing;
+    if(prior?.insufficient_detail){
+      // Keep a failed full-resolution check from offering an identical fit.
+      dismissed.delete(prior.id);lastJobs='';
+      refresh(faces,active,lastOffline);status('');
+      $('jobs').scrollIntoView({block:'nearest'});
+      return;
+    }
     const serial=++portraitEpoch;
     let generated=false;
     try{generated=(await gallery.request('/portrait-origin/'+photo.id)).generated===true}catch{}
     if(serial!==portraitEpoch)return;
-    const prior=retry||existing;
     show({kind:'fit',character,backend:prior?.backend||chosen,photo,generated,retry:prior,loaded:false,crop,label:crop});
   }
   let noticeTimer;
@@ -140,17 +150,23 @@ window.makeover=(()=>{
     if(!picked||picked.name!==m.target)throw Error('The person on screen changed. Please ask again.');
     return picked;
   }
+  function checkAnchor(anchor,target){
+    if(!target?.pair||!anchor||anchor.id!==target.pair.id||anchor.revision!==target.pairRevision||
+       anchor.photo!==target.photoId||anchor.slot!==target.slot||!ensemble.outfitCurrent(target))
+      throw Error('The photo or wearer changed. Ask me again with the right couple on screen.');
+  }
   function review(m){
     clear();status('');
     const target=m.kind==='outfit'&&m.action!=='which'?recipient(m):null;
+    if(m.photoEdit)checkAnchor(m.anchor,target);
     const which=m.action==='which';
     const item=proposal={kind:m.action,type:m.kind,review:m.review,target,
-      description:m.description,wearer:m.target,readback:m.turn,heard:false,spoken:m.spoken};
+      photoEdit:!!m.photoEdit,description:m.description,wearer:m.target,readback:m.turn,heard:false,spoken:m.spoken};
     $('proposalTitle').textContent=which?'Who should wear it?':m.target?'Outfit for '+m.target:'New '+m.kind;
     $('proposalDescription').textContent=which?m.note:m.description;
-    $('terms').textContent=which?'':('One paid OpenAI image · '+(m.flat?'Clothing description only. No photo sent.':
+    $('terms').textContent=which?'':m.photoEdit?'One paid edit sends the full photo to OpenAI. Your original stays saved.':('One paid OpenAI image · '+(m.flat?'Clothing description only. No photo sent.':
       m.kind==='outfit'?'Uses the original studio template.':'Description only.')+' Cost tracked after generation.');
-    $('phrase').textContent=which?'Say or type a name, or say “cancel”.':'Say or type “yes”, “no”, or tell me what to change.';
+    $('phrase').textContent=which?'Say or type a name, or say “cancel”.':'Say yes, no, or tell me what to change.';
     for(const id of ['portraitLabel','fitComputeLabel','proposalImage','rightsLine','pairPhoto','editDraft','approve'])$(id).hidden=true;
     $('proposal').hidden=false;
     $('proposal').scrollIntoView({block:'nearest'});
@@ -167,6 +183,9 @@ window.makeover=(()=>{
     }
     const kind=paid?m.order.kind:'outfit';
     const target=paid?snapshot.target:recipient(m);
+    const photoEdit=paid?m.order.garment==='photo':m.method==='photo';
+    if(paid&&photoEdit!==snapshot.photoEdit)throw Error('The editing method changed. Please ask again.');
+    if(photoEdit)checkAnchor(paid?m.order.anchor:m.anchor,target);
     const name=target?.name||m.target||snapshot?.wearer||'the current avatar';
     const paired=window.ensemble?.context();
     if(kind==='outfit'&&((target&&!ensemble.outfitCurrent(target))||(!target&&paired)))
@@ -179,7 +198,7 @@ window.makeover=(()=>{
     let p=null,receipt='';
     try{
       if(paid){
-        progress(kind==='outfit'?'Creating an outfit for '+name+'…':'Creating one '+kind+'…');
+        progress(photoEdit?'Editing '+name+'’s clothes in the photo…':kind==='outfit'?'Creating an outfit for '+name+'…':'Creating one '+kind+'…');
         const result=await post('/design',m.order);
         p=result.photo;
         receipt=result.usd==null?'Cost unconfirmed':'est. $'+result.usd.toFixed(4);
@@ -187,7 +206,7 @@ window.makeover=(()=>{
       }else if(m.method==='tee'){
         progress('Preparing a black tee for '+name+'…');
         p=(await post('/garment/tee',{color:'black'})).photo;
-      }else if(m.method==='saved'){
+      }else if(m.method==='saved'||photoEdit){
         progress('Loading the outfit for '+name+'…');
         p=gallery.find(m.photo);
         if(!p)throw Error('That saved outfit is unavailable. Refresh your library.');
@@ -196,7 +215,7 @@ window.makeover=(()=>{
       if(!current())return;
       let note;
       if(target){
-        const result=await ensemble.applyOutfit(target,p,{current,progress});
+        const result=await (photoEdit?ensemble.applyPhoto:ensemble.applyOutfit)(target,p,{current,progress});
         note=name+'’s outfit '+(p?'changed':'restored')+(result.saved?' and saved.':'.');
       }else if(kind==='appearance'){
         wardrobeProgress('');
@@ -229,6 +248,7 @@ window.makeover=(()=>{
   }
   async function fit(item,name){
     const photo=item.photo;
+    if(item.retry?.small_face)status('Checking the original photo locally…');
     // Consent is required before this local check. Never submit a group image
     // to a single-face worker or spend a previous approval on a new crop.
     const result=await gallery.request('/body/detect',{method:'POST',
@@ -378,8 +398,11 @@ window.makeover=(()=>{
     const card=document.createElement('article');card.className='projectCard';
     const info=document.createElement('div');info.className='jobInfo';
     const title=document.createElement('h2'),note=document.createElement('p');
-    title.textContent=f.name+' · '+(pending(f)?f.progress+'%':f.status);
-    note.textContent=offline?'Checking connection…':(engine(f.backend)?.label||'Worker')+' · '+f.message;
+    if(f.small_face)card.classList.add('faceRecovery');
+    const state=f.small_face?(f.insufficient_detail?'Closer portrait needed':'Retry at full resolution'):f.status;
+    title.textContent=f.name+' · '+(pending(f)?f.progress+'%':state);
+    note.textContent=offline?'Checking connection…':(engine(f.backend)?.label||'Worker')+' · '+f.message+
+      (f.detail_limited?' Facial details may look softer at this size.':'');
     info.append(title,note);
     const actions=document.createElement('div');actions.className='actions';
     if(pending(f)){
@@ -389,10 +412,18 @@ window.makeover=(()=>{
     }else{
       if(f.face_error&&f.photo_id)actions.append(button('Use two speakers',()=>openPair(gallery.find(f.photo_id)),true));
       if(f.status==='ready')actions.append(button('Use look',()=>gallery.activate(f),true));
-      else if(f.can_retry&&f.photo_id)actions.append(button('Review & retry',async()=>{
+      else if(f.can_retry&&f.photo_id&&!f.insufficient_detail)actions.append(button('Review & retry',async()=>{
         const photo=gallery.find(f.photo_id);
         await preview(photo,f,f.character==='avatar'?'avatar':'guest');
       },true));
+      if(f.small_face&&f.photo_id){
+        actions.append(button('Upload closer portrait',()=>choosePortrait(f),f.insufficient_detail));
+        if(f.insufficient_detail)actions.append(button('Use a prepared face',()=>{
+          const photo=gallery.find(f.photo_id);
+          if(!photo||!window.ensemble?.open(photo))throw Error('Choose the original in Photos and open Full body.');
+          status('Check the face placement and choose a prepared face for this person.');
+        }));
+      }
       actions.append(button('Dismiss',()=>{dismissed.add(f.id);card.remove()}));
     }
     if(f.status==='ready'||f.photo_id){
@@ -434,6 +465,24 @@ window.makeover=(()=>{
       lastJobs=summary;
     }
   }
+  function choosePortrait(previous){
+    if(posting)return;
+    const input=$('lookFile');
+    input.onchange=()=>run(async()=>{
+      const file=input.files[0];input.value='';
+      if(!file||posting)return;
+      if(file.size>12*1024**2)throw Error('Use a photo up to 12 MiB.');
+      clear();status('Saving the portrait privately…');
+      const version=revision;
+      const p=await gallery.request('/library?'+new URLSearchParams({name:'Private portrait',type:'portrait'}),{method:'POST',body:file});
+      if(version!==revision){gallery.photoUpdated(p);return}
+      gallery.openPhoto(p);status('');logMessage('Studio','Portrait saved privately. Review it before preparing facial expressions.','note');
+      // A closer portrait is a new source. Never carry over permission, a
+      // previous job id or payment approval from the old review.
+      await preview(p,null,previous&&previous.character!=='avatar'?'guest':'avatar');
+    });
+    input.click();
+  }
   function init(){
     for(const id of ['compute','fitCompute'])$(id).onchange=()=>run(()=>selectBackend($(id).value));
     $('newLook').onclick=()=>{
@@ -441,15 +490,7 @@ window.makeover=(()=>{
       $('newLook').setAttribute('aria-expanded',String(!$('newLookPanel').hidden));
     };
     $('describeLook').onclick=()=>edit('appearance');
-    $('uploadLook').onclick=()=>$('lookFile').click();
-    $('lookFile').onchange=()=>run(async()=>{
-      const file=$('lookFile').files[0];$('lookFile').value='';
-      if(!file||posting)return;
-      if(file.size>12*1024**2)throw Error('Use a photo up to 12 MiB.');
-      clear();status('Saving the portrait privately…');
-      const p=await gallery.request('/library?'+new URLSearchParams({name:'Private portrait',type:'portrait'}),{method:'POST',body:file});
-      gallery.openPhoto(p);status('');logMessage('Studio','Portrait saved privately. Review it before preparing facial expressions.','note');await preview(p);
-    });
+    $('uploadLook').onclick=()=>choosePortrait();
     $('facePicker').onchange=()=>run(async()=>{
       const f=lookup($('facePicker').value);$('facePicker').value=active;
       if(f)await gallery.activate(f);
