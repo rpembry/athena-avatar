@@ -12,6 +12,15 @@
       <span>My avatars</span>
     </button>`;
   document.querySelector('#studio .deck').prepend(bar);
+  const framing=document.createElement('div');
+  framing.id='cameraFrame';
+  framing.hidden=true;
+  framing.setAttribute('role','group');
+  framing.setAttribute('aria-label','Camera framing');
+  framing.innerHTML=`<button type="button" data-frame="full">Full body</button>
+    <button type="button" data-frame="close">Close-up</button>`;
+  for(const b of framing.children)b.onclick=()=>window.studio.setCamera(b.dataset.frame);
+  bar.querySelector('label').after(framing);
   if($('fullSceneBar'))bar.append($('fullSceneBar'));
   const overlay=document.createElement('div');
   overlay.id='avatarLoading';
@@ -173,10 +182,14 @@
   function syncPicker(){
     const key=activeKey(),scene=window.ensemble?.sceneLabel();
     const ready=gallery.readyFaces();
+    const wide=new Set(ready.filter(f=>f.full_body).map(f=>f.id));
+    const option=f=>[f.name+(f.shared?' · Shared':''),'face:'+f.id];
+    window.studio?.syncCamera?.();
     const choices=[
-      ['Avatars',available().map(p=>[p.name+(p.id==='main'?' · Main':''),p.id])],
+      ['Avatars',available().map(p=>[p.name+(p.id==='main'?' · Main':wide.has(p.profile)?' · Full body':''),p.id])],
       ['Couples',couples.filter(p=>p.available&&p.scene).map(p=>[p.name,'couple:'+p.id])],
-      ['Prepared faces',ready.map(f=>[f.name+(f.shared?' · Shared':''),'face:'+f.id])]
+      ['Full body',ready.filter(f=>f.full_body).map(option)],
+      ['Prepared faces',ready.filter(f=>!f.full_body).map(option)]
     ];
     // Don't close a native dropdown during background gallery refreshes.
     const fallback=scene||(!data&&pending.size?'Loading avatars…':'Choose an avatar');
@@ -286,6 +299,7 @@
       if((pair?'couple:'+p.id:p.id)===activeKey())row.className='av-current';
       const image=element('img');
       image.alt='';image.loading='lazy';
+      if(!pair&&profiles.get(p.profile)?.full_body)image.classList.add('wholeThumb');
       if(src)gallery.deferImage(image,src);else image.hidden=true;
       const info=element('div');
       info.append(element('strong',p.name),element('small',caption));
@@ -321,7 +335,7 @@
       if(!matches(p.name))continue;
       const face=profiles.get(p.profile);
       const state=p.archived?'Archived':!eligible.has(p.id)?'Choose a face':p.id===activeKey()?'Active':p.id==='main'?'Main':'';
-      const button=card(p,false,[state,title(p.voice)].filter(Boolean).join(' · '),face&&(face.rest||'/back.jpg'));
+      const button=card(p,false,[state,face?.full_body?'Full body':'',title(p.voice)].filter(Boolean).join(' · '),face&&(face.rest||'/back.jpg'));
       if(p.archived)button('restore','Restore',()=>save({action:'restore',id:p.id,revision:p.revision},'Avatar restored.'));
       else{
         if(eligible.has(p.id)&&!face?.shared)button('share','Share',()=>share(p,'persona'));

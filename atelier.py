@@ -41,6 +41,7 @@ TEMPLATE = HERE / "static" / "back.jpg"
 TEMPLATE_SHA256 = setting("template_sha256", "")
 MODEL = setting("image_model", "gpt-image-2.6-sunburst")
 SIZE = "1536x864"
+FULL_SIZE = "864x1536"
 QUALITY = "medium"
 ORIGIN = setting("openai_api_base", "https://api.openai.com/v1").rstrip("/") + "/images/"
 HEADERS = {
@@ -84,6 +85,42 @@ INSTRUCTIONS = {
 }
 
 
+FULL_FIGURE = (
+    "Create one original photorealistic full-length photograph of an entirely fictional "
+    "adult aged 25 or older. No likeness of a real or famous person or existing character. "
+    "Vertical 9:16 composition. The person is standing, centered and completely in frame "
+    "from the top of their hair to the soles of both shoes. Leave a little space above "
+    "the head and visible floor below both feet. Fill the remaining height with the person. "
+    "Show the full outfit, both arms, hands, legs and feet with natural proportions. "
+    "Fully clothed in opaque clothing. Face the camera directly, eyes open and level, "
+    "mouth relaxed and closed. Keep hair and accessories clear of the eyes and lips. "
+    "Crisp facial detail, realistic skin texture, soft daylight, plain muted background. "
+    "No text, logos, borders, collages, extra people, or close-ups. Use the following "
+    "description for compatible visual details. Keep the entire person in frame."
+)
+_FRAMING = re.compile(
+    r"\b(?:(?P<full>(?:full|whole|entire) body|full length|head (?:to|through) "
+    r"(?:the )?(?:toe|toes|feet|foot|shoes|boots)|full figure|fullbody)|"
+    r"head ?shot|close ?up|(?:chest|shoulders|waist) up|(?:just|only) (?:the )?(?:head|face))\b"
+)
+
+
+def framing(text):
+    """Use the last explicit, affirmative framing in the confirmed description."""
+    words = " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+    result = None
+    for match in _FRAMING.finditer(words):
+        if re.search(r"\b(?:not|no|without|instead of|rather than) (?:a |an |the )?(?:just )?$",
+                     words[:match.start()]):
+            continue
+        result = "full-body" if match["full"] else "close-up"
+    return result
+
+
+def _full(kind, description):
+    return kind == "appearance" and framing(description) == "full-body"
+
+
 class DesignError(Exception):
     """A short public message, never a remote exception, URL or response body."""
 
@@ -111,14 +148,16 @@ class _Progress:
 
 
 def _request(kind, description, *, flat=False):
+    full = _full(kind, description)
+    instructions = FULL_FIGURE if full else INSTRUCTIONS[kind]
     payload = dict(
         model=MODEL,
-        size=SIZE,
+        size=FULL_SIZE if full else SIZE,
         quality=QUALITY,
         complexity="medium",
         n=1,
         output_format="png",
-        prompt=garment.prompt(description) if flat else INSTRUCTIONS[kind] + "\n\n" + description,
+        prompt=garment.prompt(description) if flat else instructions + "\n\n" + description,
     )
     if flat:
         # Product shots are text-only. A scene, portrait, identity or source
@@ -334,10 +373,12 @@ async def _send(endpoint, payload, key):
 
 
 def _preserve(response, kind, description, token, flat=False):
+    full = _full(kind, description)
+    size = FULL_SIZE if full else SIZE
     try:
         png = base64.b64decode(response["data"][0]["b64_json"], validate=True)
         with Image.open(io.BytesIO(png), formats=["PNG"]) as im:
-            if im.size != (1536, 864) or getattr(im, "is_animated", False):
+            if im.size != tuple(map(int, size.split("x"))) or getattr(im, "is_animated", False):
                 raise ValueError
             im.verify()
     except (
@@ -350,7 +391,7 @@ def _preserve(response, kind, description, token, flat=False):
         Image.DecompressionBombError,
     ):
         raise DesignError(
-            "OpenAI did not return a usable 16:9 PNG. Check the image usage estimate before retrying."
+            f"OpenAI did not return a usable {size} PNG. Check the image usage estimate before retrying."
         ) from None
     dest = _artifacts() / (token + ".png")
     dest_fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -373,6 +414,8 @@ def _preserve(response, kind, description, token, flat=False):
         name = (label or "Outfit") + ".png"
     try:
         photo_type = "portrait" if kind == "appearance" else kind
+        if full:
+            return library.add(png, name, kind=photo_type, full_body=True)
         return library.add(png, name, kind=photo_type, garment="flat" if flat else None)
     except (ValueError, OSError):
         raise DesignError(
@@ -392,7 +435,7 @@ async def create(kind, description, *, flat=False, progress=None):
     route, payload = _request(kind, description, flat=flat)
     token = uuid.uuid4().hex
     _artifacts().mkdir(mode=0o700, parents=True, exist_ok=True)
-    _record(token, kind, "pending")
+    _record(token, kind, "pending", size=payload["size"])
     usage = {}
     usd = req = None
     try:
@@ -407,9 +450,9 @@ async def create(kind, description, *, flat=False, progress=None):
             usd = estimate(usage)
         photo = await asyncio.to_thread(_preserve, response, kind, description, token, flat)
     except Exception:
-        _record(token, kind, "incomplete", usage, usd, req)
+        _record(token, kind, "incomplete", usage, usd, req, size=payload["size"])
         raise
-    _record(token, kind, "complete", usage, usd, req, photo["id"])
+    _record(token, kind, "complete", usage, usd, req, photo["id"], size=payload["size"])
     return dict(ok=True, photo=photo, usd=usd)
 
 

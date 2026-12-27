@@ -198,7 +198,7 @@ def _taken(db, folder, name, except_id=""):
     )
 
 
-def add(raw_bytes, name, kind="photo", *, transaction=None, garment=None, pattern=None):
+def add(raw_bytes, name, kind="photo", *, transaction=None, garment=None, pattern=None, full_body=False):
     """Register an original, optionally within the recipient's import transaction."""
     kind = _kind(kind)
     original_name = _name(name, 255)
@@ -237,6 +237,9 @@ def add(raw_bytes, name, kind="photo", *, transaction=None, garment=None, patter
             "created_at": stamp,
             "updated_at": stamp,
         }
+        if full_body and kind == "portrait":
+            # Preserve framing independently of an editable title or tag.
+            meta.update(framing="full-body", tags=["full-body"])
         # Only trusted creation paths can mark a transparent garment. Uploads
         # and metadata edits never receive control over the renderer format.
         if garment == "flat" and kind == "outfit" and mime == "image/png":

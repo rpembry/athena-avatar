@@ -406,6 +406,21 @@ class Session(direction.Director):
         if account.demo:
             await self.demo_input(text)
             return True
+        # Camera instructions are local and never create a new image. A reply
+        # to a pending design instead goes through its usual correction parser.
+        if not self.manual and not self.proposal:
+            frame = camera_request(text)
+            if frame:
+                if self.ensemble:
+                    await self.send("control", action="info",
+                                    note="This scene already uses its photo framing.")
+                elif self.profile == "avatar":
+                    await self.send("control", action="info",
+                                    note="Choose a full-length look or open a head-to-toe photo in Photos first.")
+                else:
+                    await self.send("control", action="camera", framing=frame,
+                                    note="Showing the full photo." if frame == "full" else "Showing a close-up.")
+                return True
         # No tool call, typed message, selected file or replayed transcript
         # can apply a visibility change. The user is determined by the gateway.
         if mode == "audio":
@@ -939,22 +954,38 @@ async def scoped(request, handler):
 
 
 
+def camera_request(text):
+    words = " ".join(re.findall(r"[a-z]+", text.casefold()))
+    words = re.sub(r"^(?:(?:can|could|would) you |please )+", "", words)
+    words = re.sub(r" (?:please|thanks)$", "", words)
+    prefix = r"(?:(?:show(?: me)?|go(?: back)? to|switch to|give me|let me see|use) )?(?:(?:my|your|the|a|our) )?"
+    if re.fullmatch(prefix + r"(?:zoom out|(?:full|whole|entire) (?:body|length|photo|frame|picture)|head to toe)(?: view| shot)?", words):
+        return "full"
+    if re.fullmatch(prefix + r"(?:zoom in|close ?up|face only|headshot)(?: view| shot)?", words):
+        return "close"
+    return None
+
+
 def _chooser_rows():
     # Returning labels only keeps journals, photos and scene geometry out of
     # the picker. Recheck availability when opening the actual selection.
     rows = []
+    faces = [p for p in profiles.profiles() if p["status"] == "ready"]
+    wide = {p["id"] for p in faces if p.get("full_body")}
     for p in personas.collection()["items"]:
         if p["available"] and not p["archived"]:
             rows.append(dict(key=p["id"], name=p["name"], group="Avatars",
-                             detail=p["voice"].capitalize()))
+                             detail=p["voice"].capitalize() + (" · Full body" if p["profile"] in wide else "")))
     for p in couples.collection()["items"]:
         if p["available"]:
             rows.append(dict(key="couple:" + p["id"], name=p["name"],
                              group="Couples", detail="Two speakers"))
-    for face in profiles.profiles():
-        if face["status"]=="ready":
-            rows.append(dict(key="face:" + face["id"], name=face["name"],
-                             group="Prepared faces", detail="Shared face" if face.get("shared") else "Face"))
+    for face in sorted(faces, key=lambda p: p["id"] not in wide):
+        full = face["id"] in wide
+        detail = "Full body" if full else "Face"
+        rows.append(dict(key="face:" + face["id"], name=face["name"],
+                         group="Full body" if full else "Prepared faces",
+                         detail=detail + (" · Shared" if face.get("shared") else "")))
     return rows
 
 

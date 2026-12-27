@@ -146,6 +146,9 @@ class Director:
             slot = styling.wearer(self.request_text, names) if kind == "outfit" else None
             if atelier.SENSITIVE.search(details) or "@" in details:
                 return {"ok": False, "reason": "Leave out links and personal details."}
+            if kind == "appearance" and atelier.framing(self.request_text) == "full-body":
+                if atelier.framing(details) != "full-body":
+                    details = details.rstrip(" .") + ", full body from head to toe"
             if names and kind == "outfit":
                 # Suggestions must always return to the user for a decision.
                 # The user's explicit recipient and local-only instruction win.

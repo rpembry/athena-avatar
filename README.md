@@ -21,7 +21,7 @@ The complete interface lives in `static/`. The full server accepts requests only
 1. Start with a dedicated Python 3.12 environment. Install the GPU build of PyTorch appropriate to your device, then the additional packages in `requirements-neural.txt`. Provision the asset pack described in the contract.
 2. Copy `config.example.json` outside the checkout. Set `AVATAR_CONFIG` to its absolute path. Unset optional paths should be omitted. Use `work_dir` to select an external model directory. Use `weather_zip` only if you want local weather. Entering a ZIP sends that location to weather services.
 3. Enable only the providers you intend to use. For OpenAI, provide `OPENAI_API_KEY` through the runtime environment or reference a separate access-restricted dotenv file through `credentials_file`. Keep credentials outside Git. Set the optional Codex executable and catalog paths for the installed CLI. A compatible local model server can be enabled through `worker_url`. Keep it on a trusted network.
-4. Set up the [gateway and private grants](GATEWAY.md), install the dependencies and licensed assets, then run `python server.py`. Open the authenticated gateway URL. Use a recent browser with microphone permission. Choose an avatar in **On screen**, wait for it to load and try **Preview** with your configured sample before starting a paid call. If weights or media are unavailable, use the standalone library preview.
+4. Set up the [gateway and private grants](GATEWAY.md), install the dependencies and licensed assets, then run `python server.py`. Open the authenticated gateway URL. Use a recent browser with microphone permission. Choose an avatar in **Who’s on screen?**, wait for it to load and try **Preview** with your configured sample before starting a paid call. If weights or media are unavailable, use the standalone library preview.
 
 ### Operation and privacy
 
@@ -43,6 +43,16 @@ A superseded design can finish and enter the library without replacing your choi
 The original application source and documentation are available under the [MIT License](LICENSE). External models, assets, services and dependencies have their own terms. See [third-party notes](THIRD_PARTY.md) before provisioning the rendering stack.
 
 ## One or two speakers in a full-body photo
+
+### Choose a full-body view
+
+Look for **Full body** in the opening list when a prepared face comes from a photo taken at a distance. Select the look, then use **Full body** to see the original photo or **Close-up** to focus on the face. The full-body view keeps the head, clothes, feet and surroundings wherever they appear in the source. The face animates over the photograph. Changing the framing reuses the existing photo and prepared face without buying another image.
+
+If the original ends at the shoulders, switching views cannot reveal the rest of the outfit. Open a head-to-toe photo in **Photos**, choose **Full body** and assign a prepared face. Confirm permission for everyone in the photo before using it.
+
+For a new fictional appearance, try “Create a full-body avatar in a navy suit with both shoes visible.” Review the framing of the generated image before preparing the face. Image generation and expression preparation are separate decisions.
+
+### Place the speakers yourself
 
 In the authenticated studio choose **Full body** and a private full-length photo, or open it from Photos. Confirm permission from everyone shown. Use fictional subjects or authorized, fully clothed non-public adults. Check the face boxes or place them manually. Assign a distinct name and prepared face to each speaker. Preparing a new face from an isolated crop requires another review. Try a saved outfit or fabric tint, then preview and choose **Use scene**. **Exit scene** returns to the regular studio. The source photograph stays intact. Unsaved drafts and their consent belong to the current page.
 

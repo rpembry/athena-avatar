@@ -202,6 +202,15 @@ def worker_active():
         return False
 
 
+def full_length(geometry):
+    # Retain the source framing when a relatively small face is high
+    # in the image. This is a framing hint, not a limb detector.
+    left, top, right, bottom = geometry["box"]
+    h = geometry["height"]
+    return (right > left and 0 < bottom - top <= 0.24 * h
+            and bottom <= 0.48 * h and h - bottom >= 3 * (bottom - top))
+
+
 def describe(folder):
     state = _manifest(folder)
     key = state["id"]
@@ -224,6 +233,7 @@ def describe(folder):
         try:
             geometry = ready_geometry(folder, state)
             result.update(
+                full_body=full_length(geometry),
                 base=f"/profiles/{key}/portrait.jpg",
                 rest=f"/profiles/{key}/rest.jpg",
                 idle=f"/profiles/{key}/idle.bin",
@@ -923,7 +933,9 @@ def install(app, host):
 
     def portrait_card(key):
         # data_dir checks the account, hidden status and completed fit.
-        return library.thumbnail((data_dir(key) / "rest.jpg").read_bytes())
+        folder = data_dir(key)
+        name = "portrait.jpg" if full_length(read(folder / "geometry.json")) else "rest.jpg"
+        return library.thumbnail((folder / name).read_bytes())
 
     async def thumbnail(req):
         check(req)

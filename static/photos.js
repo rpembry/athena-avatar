@@ -250,10 +250,10 @@
     ui.appearance.hidden=!ui.use.hidden;
     ui.prepare.hidden=!ui.use.hidden&&!fit;
     const inProgress=Array.from(faces.values()).find(pending);
-    ui.prepare.textContent=fit?.status==='ready'?'Use face':pending(fit)?'Preparing…':fit?.status==='error'?'Retry guest':'New guest';
+    ui.prepare.textContent=fit?.status==='ready'?(fit.full_body?'Use full body':'Use face'):pending(fit)?'Preparing…':fit?.status==='error'?'Retry guest':'New guest';
     ui.prepare.disabled=(!!inProgress && fit?.status!=='ready');
 
-    ui.fullBody.textContent=fit?.face_error?'Use two speakers':'Full body';
+    ui.fullBody.textContent=fit?.face_error?'Use two speakers':fit?.full_body?'Set up scene':'Full body';
     ui.fitResult.textContent=fit?.status==='error'?fit.message:'';
     ui.fitResult.hidden=!ui.fitResult.textContent;
     ui.fitResult.className='ph-error';
@@ -276,7 +276,8 @@
       tiles.delete(p.id);buttons.push(b);
       b.title=p.id==='avatar'?'Restore Avatar':'Activate '+p.name;
       b.setAttribute('aria-pressed',String(active===p.id));
-      b.lastElementChild.textContent=label(p);
+      b.querySelector('img').classList.toggle('wholeThumb',!!p.full_body);
+      b.lastElementChild.textContent=label(p)+(p.full_body?' · Full body':'');
       b.onclick=()=>run(()=>activate(p));
     }
     for(const obsolete of tiles.values())forgetImages(obsolete);
@@ -296,10 +297,11 @@
     const face=faces.get(active);
     if(icon){
       icon.hidden=!solo;
+      icon.classList.toggle('wholeThumb',!!face?.full_body);
       deferImage(icon,solo?(face?.rest||'/back.jpg'):null);
     }
   }
-  async function activate(profile,restore=false,persona=null) {
+  async function activate(profile,restore=false,persona=null,frame=null) {
     if(!persona && window.personas?.active()){
       toast('Choose Edit in My avatars to change this avatar’s face.');
       return false;
@@ -313,7 +315,7 @@
     const done=window.personas?.loading(name,{swap:!restore});
     ui.faces.setAttribute('aria-busy','true');
     try{
-      const ok=await gs().activate(profile,restore,persona);
+      const ok=await gs().activate(profile,restore,persona,frame);
       if(ok!==false) {active=profile.id;drawFaces();showPortrait()}
       return ok;
     }finally{ui.faces.removeAttribute('aria-busy');done?.()}
@@ -335,7 +337,8 @@
       const previous=new Map(faces);faces.clear();
       for(const face of data.profiles) {
         const before=previous.get(face.id);
-        if(face.photo_id && face.character===face.id)links.set(face.photo_id,face.id);
+        if(face.photo_id && (face.character===face.id ||
+          (face.full_body && !links.has(face.photo_id))))links.set(face.photo_id,face.id);
         faces.set(face.id,face);
         if(pending(before)&&face.status!==before.status) {
           const source=[...links].find(([id,key])=>key===face.id && photos.has(id));
@@ -453,7 +456,7 @@
     ui.appearance=btn('Try as Avatar',()=>window.makeover.preview(current()));
     ui.prepare=btn('New guest',()=>{
       const fit=profileOf(selected);
-      if(fit?.status==='ready')return activate(fit);
+      if(fit?.status==='ready')return activate(fit,false,null,fit.full_body?'full':null);
       return window.makeover.preview(current(),fit,'guest');
     });
     ui.fullBody=btn('Full body',()=>window.ensemble.open(current(),!!profileOf(current().id)?.face_error));

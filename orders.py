@@ -46,6 +46,23 @@ def words(value):
     return " ".join(re.findall(r"[^\W_]+", value.casefold()))
 
 
+def _figure_request(text):
+    """A new full-length character may mention clothes, even in a paired scene."""
+    if atelier.framing(text) != "full-body":
+        return False
+    value = words(text)
+    if not re.match(
+        commands.LEAD + r"(?:create|generate|design|make|draft|give|draw|render|imagine|build|i want|i d like|i would like) ",
+        value,
+    ):
+        return False
+    if re.search(r"\b(?:avatar|appearance|character|portrait|photo|image|picture|person|model|figure|new look)\b", value):
+        return True
+    return not _CLOTH.search(value) and not re.search(
+        r"\b(?:scene|background|view|weather|suit|bodysuit|armor|armour)\b", value
+    )
+
+
 def fabric(text):
     text = re.sub(r"\b(?:t|tee|tea)[ -]?shirts?\b", "tee", text)
     text = re.sub(r"\b(?:t|tea)\b(?= (?:for|on) |$)", "tee", text)
@@ -322,6 +339,8 @@ class Orders:
                     "note": "Applying the saved outfit to " + target + ".",
                 }
         if local:
+            if kind == "appearance":
+                return _notice("I’ll keep this local. Choose a saved look or an uploaded photo. No image was ordered.")
             return _notice(
                 "I couldn’t find that saved outfit. I’ll keep it local. No image was ordered."
             )
@@ -342,6 +361,17 @@ class Orders:
                 article = ""
             note = f"I’ll dress {target} in {article} {description}. ".replace(
                 "  ", " "
+            )
+        elif kind == "appearance" and atelier.framing(description) == "full-body":
+            subject = re.sub(
+                r"^(?:(?:could|can|would|will) you )?(?:please )?"
+                r"(?:(?:create|generate|design|make|draft|give|draw|render|imagine|build) "
+                r"(?:me |for me )?|i want |i['’]d like |i would like )",
+                "", description.rstrip(".!?"), flags=re.I,
+            )
+            note = (
+                f"I’m picturing {subject}. I’ll show the whole character from head to toe, "
+                "including both shoes, and use just the description to create a fictional adult. "
             )
         else:
             note = f"I’ll create a new {kind} based on this request. {description}. "
@@ -515,6 +545,7 @@ class Orders:
                 or local
                 or _COLOR.search(normalized)
                 or _CLOTH.search(normalized)
+                or (typ == "appearance" and atelier.framing(raw))
                 or normalized.endswith(" instead")
                 or slot != draft["slot"]
             ):
@@ -530,10 +561,14 @@ class Orders:
                         desc,
                         flags=re.IGNORECASE,
                     )
+                details = _updated(draft["description"], desc)
+                if typ == "appearance" and desc and _CLOTH.search(desc):
+                    # A clothing correction must not silently lose framing.
+                    details = draft["description"] + ", " + desc
                 return self.propose(
                     s,
                     typ,
-                    _updated(draft["description"], desc),
+                    details,
                     slot,
                     local=local or held_local,
                     force=force and which,
@@ -563,6 +598,10 @@ class Orders:
             seed = commands.control(raw, s.proposal, changes)
             if seed and seed["action"] == "info":
                 return seed
+        if _figure_request(raw):
+            if not changes:
+                return _notice("Appearance changes are turned off.")
+            return self.propose(s, "appearance", raw, local=local)
         if names and getattr(s, "pair", None):
             request = styling.request(raw, names)
             if request:

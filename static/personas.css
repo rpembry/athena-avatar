@@ -96,3 +96,22 @@
   #avatarList .av-actions:has(button:only-child){flex-basis:auto}
   #avatarList [data-couple] img{width:48px}
 }
+
+img.wholeThumb{object-fit:contain!important;background:#111714;border-radius:6px!important}
+#cameraFrame{display:flex;flex:none;gap:2px;padding:3px;border-radius:13px;background:#141b18;border:1px solid #35483f}
+#cameraFrame button{flex:1;white-space:nowrap;color:#bbcfc3;font:550 14px system-ui;min-height:36px;padding:5px 12px;border-radius:10px}
+#cameraFrame button[aria-pressed=true]{background:#b5f0cf;color:#11271e}
+#cameraFrame button:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+body.fullView #cameraFrame,body:has(#fullPanel:not([hidden])) #cameraFrame{display:none}
+body:not(.fullView) #studio.wholePhoto #view{object-fit:cover}
+@media(max-width:800px){
+  #avatarBar:has(#cameraFrame:not([hidden])){flex-wrap:wrap}
+  #cameraFrame{order:5;flex:1 0 100%}
+  #cameraFrame button{min-height:38px}
+}
+@media(max-width:740px) and (orientation:portrait){
+  body:not(.fullView) #studio.wholePhoto .screen{
+    aspect-ratio:clamp(.78,var(--photo-aspect),1.77778);
+    max-height:55dvh;
+  }
+}

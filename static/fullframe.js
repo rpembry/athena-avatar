@@ -76,9 +76,9 @@ window.fullframe=(()=>{
   }
   // Look for a broad horizontal change from top to trousers. A printed
   // detail, fastener or fold in one column is not enough to move the hem.
-  function beltline(original,span,height,cx,p,estimate){
-    const d=Math.max(2,Math.round(p.h*.037)),low=Math.round(1.46*p.h);
-    const high=Math.min(height-d-1,Math.round(2.55*p.h));
+  function beltline(original,span,height,cx,p,estimate,longShot){
+    const d=Math.max(2,Math.round(p.h*.037)),low=Math.round((longShot?2.06:1.46)*p.h);
+    const high=Math.min(height-d-1,Math.round((longShot?3.72:2.55)*p.h));
     let best=42,end=estimate;
     for(let v=low;v<=high;v++){
       const changes=[];
@@ -106,7 +106,10 @@ window.fullframe=(()=>{
     const layer=surface();
     layer.drawImage(alpha,rect.x,rect.y,rect.w,rect.h);
     const start=Math.floor(left),span=Math.ceil(right)-start;
-    const y=Math.floor(neck),height=Math.min(Math.ceil(limit),Math.ceil(neck+2.65*p.h))-y;
+    // When the whole subject is visible, search down to the hips. The
+    // shorter portrait estimate can otherwise end the shirt at the ribs.
+    const longShot=slot.fullLength&&limit-neck>5*p.h;
+    const y=Math.floor(neck),height=Math.min(Math.ceil(limit),Math.ceil(neck+(longShot?3.85:2.65)*p.h))-y;
     const silhouette=layer.getImageData(start,y,span,height);
     // Follow the center of the body, allowing a small lean relative to the head.
     // Stop at the first gap in the matte, even within the speaker’s half.
@@ -131,7 +134,8 @@ window.fullframe=(()=>{
     layer.globalCompositeOperation='copy';
     layer.drawImage(pic,rect.x,rect.y,rect.w,rect.h);
     const original=layer.getImageData(start,y,span,height).data;
-    const hem=beltline(original,span,height,x-start,p,clamp(w*.84,1.75*p.h,2.12*p.h));
+    const expected=longShot?clamp((limit-neck)*.36,2.45*p.h,3.34*p.h):clamp(w*.84,1.75*p.h,2.12*p.h);
+    const hem=beltline(original,span,height,x-start,p,expected,longShot);
     const h=y+hem-top;
     layer.clearRect(0,0,W,H);
     layer.globalCompositeOperation='source-over';
@@ -184,7 +188,7 @@ window.fullframe=(()=>{
     g.drawImage(layer.canvas,0,0);
   }
   async function clothing(g,photo,rect,people,i,slot,alpha){
-    if(!slot.wardrobe&&!slot.tint)return;
+    if(!slot.wardrobe&&!slot.tint&&!slot.preset)return;
     if(slot.wardrobe&&gallery.find(slot.wardrobe)?.garment==='flat')
       return flatTop(g,photo,rect,people,i,slot,alpha);
     const p=people[i],cx=p.x+p.w/2;
@@ -209,8 +213,8 @@ window.fullframe=(()=>{
     layer.lineTo(cx+1.78*x,bottom);layer.lineTo(cx+1.44*x,neck+.34*y);
     layer.lineTo(cx+.38*x,neck+.1*y);layer.quadraticCurveTo(cx,neck+.63*y,cx-.38*x,neck+.1*y);layer.clip();
     }
-    if(slot.wardrobe){
-      const [cloth,mask]=await Promise.all([image('/library/'+slot.wardrobe+'/image'),image('/matte/outfit/'+slot.wardrobe)]);
+    if(slot.wardrobe||slot.preset){
+      const [cloth,mask]=slot.preset||await Promise.all([image('/library/'+slot.wardrobe+'/image'),image('/matte/outfit/'+slot.wardrobe)]);
       // Saved studio tops use a centered shoulder-up crop. Stretch the fabric
       // below the neckline only. Preserve buttons and lapels near the collar.
       const sx=cloth.naturalWidth,sy=cloth.naturalHeight;
@@ -232,7 +236,7 @@ window.fullframe=(()=>{
     seam.addColorStop(0,'transparent');seam.addColorStop(.06,'black');
     seam.addColorStop(.94,'black');seam.addColorStop(1,'transparent');
     layer.fillStyle=seam;layer.fillRect(0,0,W,H);
-    tintFabric(layer,slot.tint,!slot.wardrobe||full);
+    tintFabric(layer,slot.tint,(!slot.wardrobe&&!slot.preset)||full);
     g.drawImage(layer.canvas,0,0);
   }
   async function motion(profile){
@@ -393,7 +397,17 @@ window.fullframe=(()=>{
       return pic;
     };
   }
-  return {paint,prepareOutfit,preparePhoto, starter:seq=>starter=seq, speaker:slot=>voice=slot,
+  // A prepared solo already has a registered, oriented photograph. Use its
+  // existing face box for clothes, without detecting or refitting the person.
+  async function soloLayer(person,rect,slot){
+    const [l,t,r,b]=person.box;
+    const boundsOfFace=bounds({x:l/person.width,y:t/person.height,
+      w:(r-l)/person.width,h:(b-t)/person.height},rect);
+    const layer=surface();
+    await clothing(layer,person.base,rect,[boundsOfFace],0,{...slot,fullLength:person.full_body},person.mask);
+    return layer.canvas;
+  }
+  return {paint,prepareOutfit,preparePhoto,soloLayer, starter:seq=>starter=seq, speaker:slot=>voice=slot,
     activate:(p,s)=>open(p,s,true),preview:(p,s)=>open(p,s,false),
     exit:async()=>{++revision;close(current);current=null;voice=null;if(loaded)window.studio.paint(tile)}};
 })();

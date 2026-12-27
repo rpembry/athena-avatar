@@ -70,8 +70,9 @@ window.makeover=(()=>{
     proposal=item;
     $('fitComputeLabel').hidden=$('portraitLabel').hidden=$('proposalImage').hidden=false;
     $('proposalDescription').textContent=small?
-      'After permission, the studio will check the original at full resolution and zoom in on the face locally. The result may look softer. A closer portrait gives clearer expressions.':
-      item.crop?'':'One person? Approve a single face below. For two, choose Use two speakers.';
+      'After permission, the studio will check the original at full resolution and use a local close-up to prepare expressions. The full photo stays available. Facial detail may look softer. A closer portrait gives clearer expressions.':
+      item.crop?'':p.framing==='full-body'?'Check the whole outfit and both feet. Only the face will move during speech.':
+      'For one person, we keep the whole photo and animate the face. For two, choose Use two speakers.';
     $('rightsLine').hidden=item.generated;
     $('editDraft').hidden=true;
     $('pairPhoto').hidden=!!(item.crop||small);
@@ -462,6 +463,7 @@ window.makeover=(()=>{
       if(['fit','discard','local_apply'].includes(m.action)&&(!snapshot||proposal!==snapshot))
         throw Error('The proposal changed. Please review the latest version.');
       switch(m.action){
+        case 'camera':window.studio.setCamera(m.framing);break;
         case 'dress':case 'order':
           try{await fulfill(m,snapshot)}catch(e){
             if(m.action==='dress'||(snapshot&&snapshot===proposal))wardrobeError(e.message);
@@ -522,7 +524,7 @@ window.makeover=(()=>{
       actions.append(button('Cancel fit',()=>cancel(f)));
     }else{
       if(f.face_error&&f.photo_id)actions.append(button('Use two speakers',()=>openPair(gallery.find(f.photo_id)),true));
-      if(f.status==='ready')actions.append(button('Use look',()=>gallery.activate(f),true));
+      if(f.status==='ready')actions.append(button(f.full_body?'Use full body':'Use look',()=>gallery.activate(f,false,null,f.full_body?'full':null),true));
       else if(f.can_retry&&f.photo_id&&!f.insufficient_detail)actions.append(button('Review & retry',async()=>{
         const photo=gallery.find(f.photo_id);
         await preview(photo,f,f.character==='avatar'?'avatar':'guest');
@@ -540,6 +542,7 @@ window.makeover=(()=>{
     if(f.status==='ready'||f.photo_id){
       const img=images.get(f.id)||document.createElement('img');
       images.delete(f.id);img.alt='';img.dataset.job=f.id;
+      img.classList.toggle('wholeThumb',!!f.full_body);
       gallery.deferImage(img,f.rest||'/library/'+f.photo_id+'/image');
       card.append(img);
     }
@@ -559,14 +562,14 @@ window.makeover=(()=>{
     const completed=list.find(f=>f.status==='ready'&&faces.some(old=>old.id===f.id&&pending(old)));
     if(completed){
       recentReady=completed.id;
-      logMessage('Studio',completed.name+' is ready. Choose Use look or ask for the new look.','note');
+      logMessage('Studio',completed.name+' is ready. Choose '+(completed.full_body?'Use full body':'Use look')+' or ask for the new look.','note');
     }
     faces=list;active=id;
     const choices=ready(),key=JSON.stringify(choices.map(p=>[p.id,p.name]))+id;
     if(key!==lastList){
       const guest=list.find(p=>p.id===id&&p.character!=='avatar');
       if(guest)choices.push(guest);
-      $('facePicker').replaceChildren(...choices.map(p=>new Option(p.name+(p.shared?' · Shared':''),p.id)));
+      $('facePicker').replaceChildren(...choices.map(p=>new Option(p.name+(p.full_body?' · Full body':'')+(p.shared?' · Shared':''),p.id)));
       $('facePicker').value=id;
       lastList=key;
     }

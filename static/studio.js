@@ -330,6 +330,7 @@ function paint(idx,bitmap){
   face.drawImage(edge,0,0);
   window.studio.paint(tile);
 }
+function drawResting(){paint(0,resting)}
 function nextGesture(){
   let candidates=phase==='listening'?[2,3,0,3,1]:phase==='waiting'?[4,5]:[0,1,2,0,1];
   candidates=candidates.filter(k=>k!==gesture);

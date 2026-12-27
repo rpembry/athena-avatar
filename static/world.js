@@ -110,10 +110,100 @@ async function startWorld(key,progress){
     if(demoMode && weather==='live')weather='clear';
     await asset(photo?.url||baseScene+'.png');
     if(intent!==sceneChoice || (photo && catalogItems.get(photo.id)?.type!=='scene'))throw Error('The scene changed.');
-    customScene=photo;
+    customScene=photo;backdrop=true;
     Object.assign(style,{scene:baseScene,weather,time_of_day:time});
     await outdoors();
     if(intent!==sceneChoice)throw Error('New scene selected');
+  }
+  // Keep the complete source photograph separate from the close-up cache.
+  // The registration matrix maps a 512px expression directly onto that photo.
+  let camera='close',backdrop=false,fullClothes=null,frame=null;
+  const frameKey=()=> 'avatar.camera.'+avatarKey+'.'+who.id;
+  function syncCamera(){
+    const ui=$('cameraFrame');
+    if(!ui)return;
+    const visible=who!==avatar&&!!frame&&!inScene();
+    ui.hidden=!visible;
+    ui.firstElementChild.textContent=who.full_body?'Full body':'Full photo';
+    for(const b of ui.children)b.setAttribute('aria-pressed',String(visible&&camera===b.dataset.frame));
+    stage.classList.toggle('wholePhoto',visible&&camera==='full');
+    stage.style.setProperty('--photo-aspect',frame?String(frame.w/frame.h):'1');
+    $('fullBody').textContent=visible?'Set up scene':'Full body';
+    canvas.setAttribute('aria-label',visible&&camera==='full'?'Animated avatar in the full photo':'Animated conversational avatar');
+  }
+  function setCamera(mode,save=true){
+    if(!frame||inScene()||busy||!['full','close'].includes(mode))return false;
+    camera=mode;
+    if(save)try{studioPrefs.setItem(frameKey(),mode)}catch{}
+    syncCamera();
+    // Repaint even if playback is paused. Do not replace a speaking frame.
+    if(loaded&&!turn&&soloReady&&who.resting)drawResting();
+    return true;
+  }
+  const originalTile=buttons[0].querySelector('.thumb');
+  const starterTile=originalTile.style.backgroundImage;
+  function configureCamera(requested){
+    frame=null;fullClothes=null;camera='close';
+    const photo=who!==avatar;
+    buttons[0].querySelector('strong').textContent=photo?'Original':looks[0][1];
+    buttons[0].querySelector('small').textContent=photo?'As photographed':looks[0][2];
+    originalTile.style.backgroundImage=photo?'url('+studioPath('/profiles/'+who.id+'/thumb.jpg')+')':starterTile;
+    originalTile.style.backgroundSize=photo?'contain':'';
+    originalTile.style.backgroundRepeat=photo?'no-repeat':'';
+    originalTile.style.backgroundPosition=photo?'center':looks[0][4];
+    if(who!==avatar){
+      const s=Math.min(W/who.width,H/who.height);
+      const w=who.width*s,h=who.height*s,x=(W-w)/2,y=(H-h)/2;
+      const photo=new DOMMatrix([s,0,0,s,x,y]);
+      // Feather only the registered face. Keep hair, neck and background
+      // from the original, even if the motion tile includes studio pixels.
+      const [left,top,right,bottom]=who.box;
+      const transform=new DOMMatrix(who.matrix),blend=document.createElement('canvas');
+      blend.width=blend.height=512;
+      const brush=blend.getContext('2d');
+      brush.setTransform(transform.inverse());
+      brush.translate((left+right)/2,(top+bottom)/2);
+      brush.scale((right-left)*.62,(bottom-top)*.58);
+      const fade=brush.createRadialGradient(0,0,0,0,0,1);
+      fade.addColorStop(0,'#000');fade.addColorStop(.7,'#000');fade.addColorStop(1,'transparent');
+      brush.fillStyle=fade;brush.fillRect(-1,-1,2,2);
+      frame={x,y,w,h,blend,face:photo.multiply(transform),
+             accessories:photo.multiply(who.scale.inverse()),cutout:null};
+      let prior;
+      try{prior=studioPrefs.getItem(frameKey())}catch{}
+      camera=requested||(['full','close'].includes(prior)?prior:who.full_body?'full':'close');
+      if(requested)try{studioPrefs.setItem(frameKey(),camera)}catch{}
+    }
+    syncCamera();
+  }
+  function paintPhoto(tile){
+    const {x,y,w,h,face,accessories}=frame;
+    if(backdrop){
+      pen.drawImage(sky.canvas,0,0);precipitation();
+      if(!frame.cutout){
+        const ctx=layer();
+        ctx.drawImage(who.base,x,y,w,h);
+        ctx.globalCompositeOperation='destination-in';
+        ctx.drawImage(who.mask,x,y,w,h);
+        frame.cutout=ctx.canvas;
+      }
+      pen.drawImage(frame.cutout,0,0);
+    }else{
+      pen.fillStyle='#101614';pen.fillRect(0,0,W,H);
+      pen.drawImage(who.base,x,y,w,h);
+    }
+    pen.save();pen.beginPath();pen.rect(x,y,w,h);pen.clip();
+    const motion=tile.getContext('2d');
+    motion.globalCompositeOperation='destination-in';
+    motion.drawImage(frame.blend,0,0);
+    pen.setTransform(face);pen.imageSmoothingQuality='high';
+    pen.drawImage(tile,0,0);
+    pen.resetTransform();
+    if(fullClothes)pen.drawImage(fullClothes,0,0);
+    pen.setTransform(accessories);
+    if(!who.full_body)pen.drawImage(garment.canvas,0,0);
+    pen.drawImage(jewels.canvas,0,-headroom);
+    pen.restore();
   }
   function makeJewels(){
     const p=jewels;p.clearRect(0,-headroom,W,H+headroom);p.save();
@@ -155,6 +245,15 @@ async function startWorld(key,progress){
       ]);
       if(id!==refreshId)return;
     }
+    let clothes=null;
+    if(frame&&who.full_body&&(shirt||style.color!=='default')){
+      clothes=await window.fullframe.soloLayer(who,frame,{
+        wardrobe:customFit?.id||'',preset:!customFit&&shirt?[shirt,opacity]:null,
+        tint:style.color==='default'?'':style.color
+      });
+      if(id!==refreshId)return;
+    }
+    fullClothes=clothes;
     const g=garment;
     g.clearRect(0,0,W,H);
     if(shirt||style.color!=='default'){
@@ -214,6 +313,10 @@ async function startWorld(key,progress){
   function paint(tile){
     if(window.fullframe.paint(tile,!!turn && turn.start!==null && phase==='speaking'))return;
     if(!soloReady){pen.clearRect(0,0,W,H);return}
+    if(camera==='full'&&frame){
+      paintPhoto(tile);
+      return;
+    }
     pen.drawImage(sky.canvas,0,0);precipitation();
     const ctx=tile.getContext('2d');
     ctx.globalCompositeOperation='destination-in';ctx.drawImage(cut.canvas,0,0);
@@ -238,7 +341,7 @@ async function startWorld(key,progress){
     ++idleEpoch;
     gesture=idleFrame=0;
     who.resting?.close();
-    who=avatar;poses=who.poses;resting=who.resting;
+    who=avatar;poses=who.poses;resting=who.resting;configureCamera();
     $('identity').textContent='Avatar studio';
     document.querySelector('#closet h1').textContent='Dress Avatar';
     document.title='Avatar · Avatar studio';
@@ -250,11 +353,11 @@ async function startWorld(key,progress){
     pen.clearRect(0,0,W,H);
     if(!inScene())void resumeSolo();
   }
-  async function activate(p,restore=false,persona=null){
+  async function activate(p,restore=false,persona=null,requested=null){
     const revision=faceRevision;
     const same=(who.character||who.id)===(p.character||p.id);
     const available=()=>!turn && (restore&&!loaded || phase==='idle' && (!call||same) || same&&phase==='listening'&&call&&!heard);
-    if(soloReady&&p.id===who.id&&!persona)return true;
+    if(soloReady&&p.id===who.id&&!persona)return requested?setCamera(requested):true;
     if(!available()||busy){notice('Wait until the end of this turn. End the call to change personalities.');return false}
     busy=true;
     try{
@@ -271,13 +374,15 @@ async function startWorld(key,progress){
       avatarKey=persona?.id||'main';
       idleEpoch++;gesture=0;idleFrame=0;
       if(who!==avatar)who.resting.close();
+      soloReady=false;
       who=face;poses=who.poses;resting=who.resting;
+      configureCamera(requested);
       $('identity').textContent=who===avatar?'Avatar studio':who.name;
       document.querySelector('#closet h1').textContent='Dress '+(who.character==='avatar'?'Avatar':who.name);
       document.title='Avatar · Avatar studio';
       nextWardrobeChoice();customFit=null;selected=0;style.color='default';$('color').value='#20465c';highlightFits();
       if(avatarKey==='main')try{studioPrefs.setItem('avatar.lastAppearance',who.id)}catch{}
-      await wardrobe();await restoreFit();soloReady=true;if(!restore)notice('Active face · '+who.name);return true;
+      await wardrobe();await restoreFit();soloReady=true;if(!restore)notice((camera==='full'?'Full photo':'Close-up')+' · '+who.name);return true;
     }catch(e){notice('Could not load the portrait. Try it again.');return false}finally{busy=false}
   }
   // Photos owns the data. Wardrobe and Scene are views of the same stable records.
@@ -467,7 +572,7 @@ async function startWorld(key,progress){
   }
   window.studio={
     settings:()=>window.preferences.settings,
-    activate,usePhoto,paint,notice,catalog,revoke,starterMotion,usesStarter,resumeSolo,
+    activate,usePhoto,paint,notice,catalog,revoke,starterMotion,usesStarter,resumeSolo,syncCamera,setCamera,
     cancelChanges(){nextWardrobeChoice();++sceneChoice},
     select(id){selectedPhoto=id;nextUpload=null;if(socket?.readyState===1)socket.send(JSON.stringify({type:'selection',id}))},
     uploaded(p,fit){
