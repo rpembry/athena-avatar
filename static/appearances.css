@@ -38,3 +38,10 @@
 .computeLabel {display:block;color:#c7ddd3;font:500 13px system-ui;margin-top:8px}
 .computeLabel select {display:block;width:100%;margin:5px 0 8px;padding:8px;font:500 15px system-ui;border-radius:8px;border:1px solid #466353;color:#eff7f2;background:#19221d}
 #computeNote {font-size:12px;color:#c4decf}
+
+#wardrobeProgress:not([hidden]) {
+  display:flex;align-items:center;gap:12px;padding:10px 14px;margin:0 0 10px;
+  color:#def7e7;background:#1c3028;border:1px solid #416850;border-radius:12px;
+  font:500 14px/1.45 system-ui;overflow-wrap:anywhere
+}
+#wardrobeProgress progress {width:clamp(50px,12vw,104px);height:8px;accent-color:var(--mint);flex-shrink:0}

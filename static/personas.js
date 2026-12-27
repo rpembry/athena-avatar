@@ -6,12 +6,41 @@
   const bar=document.createElement('div');
   bar.id='avatarBar';
   bar.innerHTML=`
-    <label>Avatar<select id="avatarPicker" aria-label="Switch avatar" disabled></select></label>
-    <button id="avatars" type="button" aria-haspopup="dialog">
+    <label><span>On screen</span><select id="avatarPicker" aria-label="Switch avatar" disabled></select></label>
+    <button id="avatars" type="button" aria-label="My avatars" title="My avatars" aria-haspopup="dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0 1 14 0 M16 5q6 3 0 6 M17 14q5 1 5 6"/></svg>
-      My avatars
+      <span>My avatars</span>
     </button>`;
-  $('appearances').before(bar);
+  document.querySelector('#studio .deck').prepend(bar);
+  if($('fullSceneBar'))bar.append($('fullSceneBar'));
+  const overlay=document.createElement('div');
+  overlay.id='avatarLoading';
+  overlay.hidden=true;
+  overlay.setAttribute('role','status');
+  overlay.setAttribute('aria-live','polite');
+  overlay.setAttribute('aria-atomic','true');
+  overlay.innerHTML='<span></span>';
+  document.querySelector('#studio .screen').append(overlay);
+  const speakers=document.createElement('section');
+  speakers.id='playingCouple';
+  speakers.hidden=true;
+  speakers.innerHTML=`
+    <div class="fullRow"><h2>Speakers</h2>
+      <button type="button" id="editCurrentCouple" aria-controls="fullInputs">Edit couple</button>
+    </div>
+    <ul></ul>
+    <p></p>`;
+  $('fullPanel').prepend(speakers);
+  let editingPair=null;
+  const compact=show=>{
+    $('fullPanel').classList.toggle('av-playing',show);
+    speakers.hidden=!show;
+  };
+  $('editCurrentCouple').onclick=()=>{
+    editingPair=window.ensemble.activeCouple();
+    compact(false);
+    $('coupleName').focus();
+  };
   const modal=document.createElement('dialog');
   modal.className='ap-dialog';
   modal.id='avatarDialog';
@@ -95,9 +124,36 @@
   const title=value=>value?value[0].toUpperCase()+value.slice(1):'';
   const message=s=>{$('avatarNotice').textContent=s||''};
   const warn=err=>modal.open?message(err.message):alertUser(err.message);
+  // A restore can load a portrait inside the initial studio load. Each task
+  // releases only its own indicator, even on failure or a cancelled render.
+  const pending=new Set();
+  const isLoading=()=>[...pending].some(task=>task.block);
+  function paintLoading(){
+    const latest=[...pending].at(-1);
+    overlay.hidden=!latest;
+    overlay.firstElementChild.textContent=latest?.label||'';
+    $('view').setAttribute('aria-busy',String(!!latest));
+    for(const key of ['compose','preview','proposal'])$(key).inert=isLoading();
+    syncPicker();
+  }
+  function loading(name,{swap=false}={}){
+    const task={label:name?'Loading '+name+'…':'Loading avatars…',block:!mic&&!call&&!turn};
+    if(swap){
+      if(task.block){alertUser();$('toast').hidden=true}
+      window.makeover?.clearQueue?.();
+      window.makeover?.clear?.();
+    }
+    pending.add(task);
+    paintLoading();
+    if(name&&matchMedia('(max-width:950px)').matches)requestAnimationFrame(()=>{
+      if(pending.has(task))$('studio').scrollIntoView({block:'start'});
+    });
+    return ()=>{if(pending.delete(task))paintLoading()};
+  }
   const checkIdle=()=>{
     if(!loaded||!online)throw Error('Wait for Ready before opening an avatar.');
-    if(phase!=='idle'||call||mic||turn||switching)
+    if(pending.size||switching||window.ensemble?.cancelBusy())throw Error('Wait for the current change to finish.');
+    if(phase!=='idle'||call||mic||turn)
       throw Error('Finish the current turn and end the call first.');
   };
   function remember(key){
@@ -107,41 +163,94 @@
     preferences.clearJournal();
     if(online)$('reset').click();
   }
-  function paintPicker(){
-    picker.replaceChildren(...available().map(p=>new Option(p.name+(p.id==='main'?' · Main':''),p.id)));
-    picker.value=id;
-    picker.disabled=!data||switching;
-    $('facePicker').disabled=!!active();
-    $('facePicker').title=active()?'Edit this avatar in My avatars to change its face.':'';
-    const row=current();
-    if(row){
-      $('identity').textContent=row.name;
-      document.querySelector('#closet h1').textContent='Dress '+row.name;
+  function activeKey(){
+    const pair=window.ensemble?.activeCouple();
+    if(pair)return 'couple:'+pair;
+    if(window.ensemble?.sceneLabel())return 'scene';
+    const face=gallery.activeFace();
+    return id==='main'&&face!=='avatar'?'face:'+face:id;
+  }
+  function syncPicker(){
+    const key=activeKey(),scene=window.ensemble?.sceneLabel();
+    const ready=gallery.readyFaces();
+    const choices=[
+      ['Avatars',available().map(p=>[p.name+(p.id==='main'?' · Main':''),p.id])],
+      ['Couples',couples.filter(p=>p.available&&p.scene).map(p=>[p.name,'couple:'+p.id])],
+      ['Prepared faces',ready.map(f=>[f.name+(f.shared?' · Shared':''),'face:'+f.id])]
+    ];
+    // Don't close a native dropdown during background gallery refreshes.
+    const fallback=scene||(!data&&pending.size?'Loading avatars…':'Choose an avatar');
+    const signature=JSON.stringify([choices,key,fallback]);
+    if(signature!==lastPicker){
+      lastPicker=signature;
+      const groups=[];
+      for(const [label,options] of choices){
+        if(!options.length)continue;
+        const g=document.createElement('optgroup');
+        g.label=label;
+        g.append(...options.map(([name,value])=>new Option(name,value)));
+        groups.push(g);
+      }
+      picker.replaceChildren(...groups);
+      picker.value=key;
+      if(!picker.value){
+        const other=new Option(fallback,key);
+        other.disabled=true;picker.prepend(other);
+      }
     }
+    if(picker.value!==key)picker.value=key;
+    picker.disabled=!data||switching||!!pending.size;
+    $('avatars').disabled=switching||!!pending.size;
+    $('facePicker').disabled=!!active()||switching||!!pending.size;
+    $('facePicker').title=active()?'Edit this avatar in My avatars to change its face.':'';
+    const face=ready.find(p=>p.id===gallery.activeFace());
+    $('identity').textContent=scene||current()?.name||face?.name||'Avatar studio';
+  }
+  function paintPicker(){
+    if(current())document.querySelector('#closet h1').textContent='Dress '+current().name;
     voiceLabel();
   }
   function voiceLabel(){
+    syncPicker();
     const people=window.ensemble?.context()?.slots;
     const names=people?people.map((s,i)=>title(s.voice||find(s.persona)?.voice||preferences.settings['voice'+(i+1)]||['cedar','marin'][i]))
       :[title(current()?.voice||find('main')?.voice||'marin')];
     $('voiceLabel').textContent='OpenAI '+names.join(' / ');
+    const pair=window.ensemble?.activeCouple();
+    if(!pair)editingPair=null;
+    compact(!!pair&&editingPair!==pair);
+    if(!speakers.hidden){
+      speakers.querySelector('ul').replaceChildren(...people.map((s,i)=>{
+        const line=element('li');
+        line.append(element('strong',s.name),element('span',names[i]));
+        return line;
+      }));
+      speakers.querySelector('p').textContent='Try “Give '+people[0].name+' a black tee.”';
+    }
+    if(loaded)rememberPair(pair);
   }
   async function use(key,restore=false){
-    const row=available().find(p=>p.id===key);
+    const raw=key.startsWith('face:');
+    const row=available().find(p=>p.id===(raw?'main':key));
     if(!row)throw Error('Choose a visible avatar with a prepared face.');
     if(!restore)checkIdle();
-    const face=faces().find(f=>f.id===row.profile);
+    const face=faces().find(f=>f.id===(raw?key.slice(5):row.profile));
     if(!face)throw Error('Select an available face for this avatar.');
+    const before=faces().find(f=>f.id===gallery.activeFace());
+    const sameLookOwner=id==='main'&&row.id==='main'&&!window.ensemble.context()&&
+      before?.character==='avatar'&&face.character==='avatar';
+    if(!restore&&!$('fullPanel').hidden&&!window.ensemble.leave())return false;
+    if(modal.open)modal.close();
     switching=picker.disabled=true;
     try{
       const ok=await gallery.activate(face,restore,row);
       if(!ok)throw Error('The avatar could not load. Try again between turns.');
-      if(row.revision!==find(key)?.revision||!available().some(p=>p.id===key)){
+      if(row.revision!==find(row.id)?.revision||!available().some(p=>p.id===row.id)){
         remember('main');location.reload();return false;
       }
-      id=key;
+      id=row.id;
       remember(id);
-      if(!restore)clearChat();
+      if(!restore&&!sameLookOwner)clearChat();
       return true;
     }finally{
       switching=false;paintPicker();
@@ -170,7 +279,7 @@
     function card(p,pair,caption,src){
       const row=element('article');
       row.dataset[pair?'couple':'avatar']=p.id;
-      if(!pair&&p.id===id)row.className='av-current';
+      if((pair?'couple:'+p.id:p.id)===activeKey())row.className='av-current';
       const image=element('img');
       image.alt='';image.loading='lazy';
       if(src)image.src=studioPath(src);else image.hidden=true;
@@ -198,20 +307,22 @@
         button('share','Share',()=>share(p,'couple'));
       for(const [action,label] of [['edit','Edit'],['use','Use']])button(action,label,async()=>{
         checkIdle();
-        window.ensemble.couple(p,action==='use');
+        const result=window.ensemble.couple(p,action==='use');
+        if(result===false)return;
         modal.close();
+        await result;
       });
     }
     for(const p of all){
       if(!matches(p.name))continue;
       const face=profiles.get(p.profile);
-      const state=p.archived?'Archived':!eligible.has(p.id)?'Choose a face':p.id===id?'Active':p.id==='main'?'Main':'';
+      const state=p.archived?'Archived':!eligible.has(p.id)?'Choose a face':p.id===activeKey()?'Active':p.id==='main'?'Main':'';
       const button=card(p,false,[state,title(p.voice)].filter(Boolean).join(' · '),face&&(face.rest||'/back.jpg'));
       if(p.archived)button('restore','Restore',()=>save({action:'restore',id:p.id,revision:p.revision},'Avatar restored.'));
       else{
         if(eligible.has(p.id)&&!face?.shared)button('share','Share',()=>share(p,'persona'));
         if(p.id!=='main')button('edit','Edit',()=>edit(p));
-        if(id!==p.id&&eligible.has(p.id))button('use','Use',async()=>{await use(p.id);modal.close()});
+        if(activeKey()!==p.id&&eligible.has(p.id))button('use','Use',()=>use(p.id));
       }
     }
     list.replaceChildren(...rows.length?rows:[element('p','No matching avatars.')]);
@@ -328,9 +439,15 @@
     }
   }
   async function restore(){
-    let saved;
-    try{saved=studioPrefs.getItem(prefs)}catch{}
-    if(!saved||!data)return false;
+    let saved,appearance;
+    try{saved=studioPrefs.getItem(prefs);appearance=studioPrefs.getItem('avatar.lastAppearance')}catch{}
+    if(!data)return false;
+    if(!saved){
+      // The original look picker restores Avatar's own looks. A prepared
+      // guest can also be selected directly from this account's menu.
+      const guest=gallery.readyFaces().find(f=>f.id===appearance&&f.character!=='avatar');
+      return guest?gallery.activate(guest,true):false;
+    }
     if(!available().some(p=>p.id===saved)){remember('main');return false}
     try{return await use(saved,true)}
     catch(e){warn(e);return false}
@@ -376,8 +493,7 @@
   $('avatarNew').onclick=()=>edit(null);
   $('coupleNew').onclick=()=>run(async()=>{
     checkIdle();
-    window.ensemble.couple();
-    modal.close();
+    if(window.ensemble.couple()!==false)modal.close();
   });
   $('avatarSearch').oninput=renderRows;
   scope.onchange=scopeInfo;
@@ -418,12 +534,52 @@
   };
   $('avatars').onclick=async()=>{
     await refresh();
+    if(pending.size||switching||modal.open)return;
     if(!data){alertUser('Could not reach your avatar collection. Please try again.');return}
     shelf();modal.showModal();
   };
   picker.onchange=async()=>{
-    const key=picker.value;picker.value=id;
-    if(key!==id)try{await use(key)}catch(e){warn(e)}
+    const key=picker.value;
+    picker.value=activeKey();
+    if(key===picker.value)return;
+    try{
+      if(key.startsWith('couple:')){
+        checkIdle();
+        const pair=couples.find(p=>p.id===key.slice(7)&&p.available&&p.scene);
+        if(!pair)throw Error('Reopen My avatars to refresh this couple.');
+        await window.ensemble.couple(pair,true);
+      }else await use(key);
+    }catch(e){warn(e)}
+    finally{syncPicker()}
   };
-  window.personas={active,current,available,refresh,restore,clearChat,voiceLabel};
+  function savedCouples(rows){couples=rows;syncPicker()}
+  // Remember only an opaque, scoped ID for a same-tab reload. A new visit
+  // must never open a private couple photo just because another tab did.
+  function rememberPair(pair){
+    try{
+      const key=studioScope+'.avatar.activeCouple';
+      if(pair)sessionStorage.setItem(key,pair);
+      else sessionStorage.removeItem(key);
+    }catch{}
+  }
+  let initializing=true,lastPicker='';
+  const finishStudio=loading();
+  function initialDone(){
+    if(!initializing)return;
+    initializing=false;
+    finishStudio();
+    let saved;
+    try{
+      if(performance.getEntriesByType('navigation')[0]?.type==='reload')
+        saved=sessionStorage.getItem(studioScope+'.avatar.activeCouple');
+    }catch{}
+    rememberPair(null);
+    const row=saved&&couples.find(p=>p.id===saved&&p.available&&p.scene?.confirm);
+    // The studio sets its ready state immediately after this callback.
+    if(loaded&&row)queueMicrotask(async()=>{
+      if(!online||phase!=='idle'||turn||mic||call||pending.size)return;
+      try{await window.ensemble.couple(row,true)}catch(e){warn(e)}
+    });
+  }
+  window.personas={active,current,available,refresh,restore,clearChat,voiceLabel,syncPicker,savedCouples,loading,isLoading,initialDone};
 })();

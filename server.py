@@ -126,7 +126,7 @@ def total():
     )
 
 
-import home, library, profiles, atelier, direction, commands, ears, body, dialogue
+import home, library, profiles, atelier, direction, orders, ears, body, dialogue
 
 
 async def changed(service, *, personal=None, exclude=None):
@@ -147,6 +147,8 @@ async def changed(service, *, personal=None, exclude=None):
 class Session(direction.Director):
     def __init__(self, ws, service):
         self.account = accounts.current()
+        self.orders = orders.Orders()
+        self.request_text = ''
         self.setup()
         self.ws = ws
         self.service = service
@@ -370,6 +372,7 @@ class Session(direction.Director):
     async def studio_input(self, mode, value):
         # Only the submitted user turn reaches the local approval parser. Model
         # tool calls, history, filenames and assistant speech have no such route.
+        self.request_text = ''
         self.local_transcript = None
         self.spoken_control = None
         if mode not in ("text", "audio"):
@@ -378,7 +381,8 @@ class Session(direction.Director):
         if mode == "audio":
             try:
                 self.local_transcript = text = await asyncio.to_thread(
-                    ears.transcribe, value
+                    ears.transcribe, value,
+                    [row["name"] for row in self.ensemble["slots"]] if self.ensemble else [],
                 )
             except Exception:
                 await self.send(
@@ -422,18 +426,17 @@ class Session(direction.Director):
         text = self.local_transcript if mode == "audio" else value
         account = self.account
         settings = home.settings(profiles.character_for(self.profile))
-        command = commands.control(text, self.proposal, settings["changes"])
+        self.request_text = text
+        command = self.orders.handle(self, text, settings["changes"], self.manual)
         if not command:
             return False
-        await self.send("control", **command)
-        # Only the generic confirmation script enters the normal voice channel.
-        # Local-only corrections and all authorizations remain in the studio.
-        if account.paid and mode == "audio" and command["action"] == "draft":
-            self.spoken_control = (
-                "I have your "
-                + command["kind"]
-                + " draft ready. Review it before approving a paid image, or tell me what to change."
-            )
+        speak = bool(account.paid and mode == "audio" and not command.get("local")
+                     and command["action"] in ("review", "which", "dismiss"))
+        await self.send("control", spoken=speak, **command)
+        # A spoken review names the wearer and the cost unit. Only the next
+        # user turn can authorize it. Local-only instructions stay on device.
+        if speak:
+            self.spoken_control = command["note"]
             return False
         return True
 
@@ -598,6 +601,7 @@ class Session(direction.Director):
                 return
             await self.stop(int(msg.get("ms", 0)))
             if kind == "reset":
+                self.orders.reset()
                 await self.close_speakers()
                 self.voice = Voice(self.emit, ledger())
                 self.history = []
@@ -652,6 +656,9 @@ class Session(direction.Director):
         if self.selected:
             library.get(self.selected)
         self.proposal = msg.get("proposal")
+        self.manual = msg.get("designKind") if kind == "text" else None
+        if self.manual not in (None, "scene", "appearance", "outfit"):
+            raise ValueError("Choose a valid design type.")
         self.appearance = msg.get("appearance", {})
         if not isinstance(self.appearance, dict):
             raise ValueError()
@@ -935,7 +942,13 @@ def studio(host, model, models, pool, speech, sample):
     profiles.install(app, host)
     library.install(app, host)
     home.install(app, host)
-    atelier.install(app, host)
+    def authorize_order(data):
+        return any(
+            s.account == accounts.current() and not s.closing and s.orders.consume(data)
+            for s in app[SERVICE]["sessions"]
+        )
+
+    atelier.install(app, host, authorize=authorize_order)
     app[SERVICE] = dict(
         host=host,
         weather_by_scope={},

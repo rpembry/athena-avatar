@@ -42,7 +42,8 @@ let pieces = [],
   quiet = 0,
   onset = 0,
   barging = false,
-  voiceProposal = null;
+  voiceProposal = null,
+  reviewAtOnset = false;
 const micIcon = $('talk').querySelector('svg').innerHTML;
 const stopIcon = '<rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/>';
 const waveIcon = $('waves').getAttribute('d');
@@ -260,6 +261,7 @@ async function load() {
   await startWorld();
   paint(0,resting);
   loaded = true;
+  window.personas?.initialDone();
   if (online) state('idle');
   requestAnimationFrame(tick);
   for(const i of [2,4,1,3,5]){
@@ -482,6 +484,7 @@ function clearPlayback() {
 }
 let nextAction = null;
 function finishTurn() {
+  if(turn&&!turn.cancelled)window.makeover?.heard?.(turn.id,turn.received>0);
   clearPlayback();
   state('idle');
   window.makeover?.afterTurn();
@@ -501,8 +504,8 @@ function interrupt(action = null, reset = false) {
     socket.send(JSON.stringify({ type: reset ? 'reset' : 'stop', turn: current, ms }));
   }
 }
-function send(mode, data) {
-  if (!online || !loaded) return;
+function send(mode, data, designKind) {
+  if (!online || !loaded || window.personas?.isLoading()) return;
   if (window.ensemble?.previewing()) {
     if (mic) endMic();
     alertUser('Choose Use scene or exit the preview before speaking.');
@@ -538,17 +541,19 @@ function send(mode, data) {
   state('waiting');
   const obj = { type: mode, turn: current, role: role[0] };
   if (mode === 'text') obj.text = data;
+  if (mode === 'text' && designKind) obj.designKind=designKind;
   if (mode === 'audio') obj.pcm = data;
   Object.assign(obj,window.studio.context(mode));
   const cast = window.ensemble?.context();
   if (cast) {obj.ensemble = cast;turn.paired=cast.slots.length===2;}
   else if (window.personas?.active()) obj.persona=window.personas.active();
   if (turn.proposal) {
-    const {kind,code,generated,backend}=turn.proposal;
-    obj.proposal={kind,code,generated,backend};
+    const {kind,code,generated,backend,review,heard}=turn.proposal;
+    obj.proposal={kind,code,generated,backend,review,heard:mode==='audio'?reviewAtOnset:heard};
   }
   if (call && mic) clearUtterance();
   socket.send(JSON.stringify(obj));
+  return true;
 }
 function connect() {
   if (leaving) return;
@@ -640,6 +645,7 @@ function connect() {
       return;
     }
     if (m.type === 'end') {
+      turn.cancelled=m.cancelled;
       turn.ended = true;
       schedule(turn);
     }
@@ -688,11 +694,15 @@ function clearUtterance() {
   quiet = onset = 0;
   voiceProposal = null;
 }
+function captureReview() {
+  voiceProposal = window.makeover?.proposal() ?? null;
+  reviewAtOnset = voiceProposal?.heard===true;
+}
 function listen() {
   if (!mic || !online) return;
   clearUtterance();
   noise = .001;
-  if (!call) voiceProposal = window.makeover?.proposal() ?? null;
+  if (!call) captureReview();
   state('listening');
 }
 function rearm() {
@@ -728,7 +738,7 @@ function receiveMic({data}) {
       if (!echo && !voiced) noise = Math.min(.014, .975 * noise + .025 * Math.min(.03,rms));
       if (speech && !onset) {
         clearRetry();
-        voiceProposal = window.makeover?.proposal() ?? null;
+        captureReview();
       }
       onset = speech ? onset + 1 : Math.max(0, onset - 1);
       // Keep a 400 ms ring so the consonant before the voiced onset survives.
@@ -991,5 +1001,5 @@ state('connecting');
 // The compositor and account controls are separate deferred scripts.
 document.addEventListener('DOMContentLoaded', () => {
   connect();
-  load().catch(() => alertUser('The avatar assets did not finish loading. Reload this page.'));
+  load().catch(() => {window.personas?.initialDone();alertUser('The avatar assets did not finish loading. Reload this page.')});
 }, { once: true });

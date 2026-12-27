@@ -14,7 +14,7 @@ window.fullframe=(()=>{
   fade.addColorStop(0,'#000');fade.addColorStop(.74,'#000');
   fade.addColorStop(.91,'rgba(0,0,0,.55)');fade.addColorStop(1,'transparent');
   soft.fillStyle=fade;soft.fillRect(-256,-260,512,520);
-  function close(s){for(const p of s?.slots||[])p.last?.close()}
+  function close(s){s?.alpha?.close();for(const p of s?.slots||[])p.last?.close()}
   function check(version){
     if(version!==revision)throw Error('The scene changed. Reopen the preview.');
   }
@@ -58,8 +58,119 @@ window.fullframe=(()=>{
     }
     g.putImageData(frame,0,0);
   }
+  // Look for a broad horizontal change from top to trousers. A printed
+  // detail, fastener or fold in one column is not enough to move the hem.
+  function beltline(original,span,height,cx,p,estimate){
+    const d=Math.max(2,Math.round(p.h*.037)),low=Math.round(1.46*p.h);
+    const high=Math.min(height-d-1,Math.round(2.55*p.h));
+    let best=42,end=estimate;
+    for(let v=low;v<=high;v++){
+      const changes=[];
+      for(let j=-8;j<=8;j++){
+        const x=Math.round(cx+p.w*j*.091);
+        if(x<0||x>=span)continue;
+        const a=((v-d)*span+x)*4,b=((v+d)*span+x)*4;
+        changes.push(Math.hypot(original[a]-original[b],original[a+1]-original[b+1],original[a+2]-original[b+2]));
+      }
+      changes.sort((a,b)=>a-b);
+      const score=changes[Math.floor(changes.length*.32)];
+      if(score>best){best=score;end=v+d}
+    }
+    return end;
+  }
+  // The new wardrobe assets contain only the garment. Fit its whole front
+  // to the local torso silhouette, keeping the collar below the face box.
+  async function flatTop(g,pic,rect,people,i,slot,alpha){
+    const p=people[i],cx=p.x+p.w/2,neck=p.y+p.h;
+    const {left,right}=region(rect,people,i);
+    const limit=rect.y+rect.h,top=neck-.075*p.h;
+    if(limit-neck<p.h*.45||cx-left<p.w*.45||right-cx<p.w*.45)
+      throw Error('Choose a photo showing separate faces and more of the upper body.');
+    const cloth=await image('/library/'+slot.wardrobe+'/image');
+    const layer=surface();
+    layer.drawImage(alpha,rect.x,rect.y,rect.w,rect.h);
+    const start=Math.floor(left),span=Math.ceil(right)-start;
+    const y=Math.floor(neck),height=Math.min(Math.ceil(limit),Math.ceil(neck+2.65*p.h))-y;
+    const silhouette=layer.getImageData(start,y,span,height);
+    // Follow the center of the body, allowing a small lean relative to the head.
+    // Stop at the first gap in the matte, even within the speaker’s half.
+    const center=Math.round(cx)-start;
+    const rows=[];
+    for(const m of [.43,.57,.71,.85,.99]){
+      const row=Math.round(m*p.h);
+      if(row>=height)continue;
+      const inside=x=>x>=0&&x<span&&silhouette.data[(row*span+x)*4+3]>110;
+      if(!inside(center))continue;
+      let l=center,r=center;
+      while(inside(l-1))--l;
+      while(inside(r+1))++r;
+      if(r-l>p.w)rows.push({width:r-l,cx:start+(l+r)/2});
+    }
+    if(!rows.length)throw Error('I couldn’t locate the torso below this face. Check the face boxes or try a clearer photo.');
+    rows.sort((a,b)=>a.width-b.width);
+    const chest=rows[Math.floor(rows.length/2)];
+    const clamp=(n,lo,hi)=>Math.min(Math.max(n,lo),hi);
+    const x=cx+clamp(chest.cx-cx,-.25*p.w,.25*p.w);
+    const w=clamp(chest.width*1.24,2.4*p.w,4.3*p.w);
+    layer.globalCompositeOperation='copy';
+    layer.drawImage(pic,rect.x,rect.y,rect.w,rect.h);
+    const original=layer.getImageData(start,y,span,height).data;
+    const hem=beltline(original,span,height,x-start,p,clamp(w*.84,1.75*p.h,2.12*p.h));
+    const h=y+hem-top;
+    layer.clearRect(0,0,W,H);
+    layer.globalCompositeOperation='source-over';
+    layer.save();
+    layer.beginPath();layer.rect(left,neck,right-left,limit-neck);layer.clip();
+    // Keep the real collar, and allow enough room below it for both sleeves
+    // when the visible body is particularly short relative to the head.
+    const sh=cloth.naturalHeight,sw=cloth.naturalWidth;
+    const sleeve=clamp(.97*p.h,h*.35,h*.46);
+    layer.drawImage(cloth,0,0,sw,sh*.15,x-w/2,top,w,h*.15+1);
+    layer.drawImage(cloth,0,sh*.15,sw,sh*.20,x-w/2,top+h*.15,w,sleeve-h*.15+1);
+    layer.drawImage(cloth,0,sh*.35,sw,sh*.65,x-w/2,top+sleeve,w,h-sleeve);
+    layer.restore();
+    layer.globalCompositeOperation='destination-in';
+    layer.drawImage(alpha,rect.x,rect.y,rect.w,rect.h);
+    if(slot.tint)tintFabric(layer,slot.tint,false);
+    // Retain soft lighting and folds without blending in a previous shirt’s
+    // colors. Protect the throat, uncovered arms and every pixel above the chin.
+    const frame=layer.getImageData(start,y,span,height);
+    const data=frame.data;
+    let visible=0;
+    for(let v=0;v<height;v++){
+      const dy=(y+v-neck)/p.h;
+      let leftEdge=0,rightEdge=span-1;
+      if(dy>.9){
+        // Preserve forearms beyond a break in the person's silhouette.
+        const inside=u=>silhouette.data[(v*span+u)*4+3]>75;
+        leftEdge=rightEdge=Math.round(x)-start;
+        while(leftEdge>0&&inside(leftEdge-1))leftEdge--;
+        while(rightEdge<span-1&&inside(rightEdge+1))rightEdge++;
+      }
+      for(let u=0;u<span;u++){
+        const k=(v*span+u)*4;
+        if(!data[k+3])continue;
+        const dx=Math.abs(start+u-cx)/p.w;
+        const r=original[k],green=original[k+1],b=original[k+2];
+        if(u<leftEdge||u>rightEdge||dy<.018||dy<.195-dx*dx*.89||(dy>.8&&dx>.84&&
+            r>green+8&&r>b+14&&green>b-8&&green/r>.67&&green/r<.93)){
+          data[k+3]=0;
+          continue;
+        }
+        const light=.92+(.24*r+.64*green+.12*b)/1450;
+        for(let c=0;c<3;c++)data[k+c]*=light;
+        if(data[k+3]>100)visible++;
+      }
+    }
+    if(visible<p.w*p.h*.12)throw Error('This photo doesn’t show enough of the selected person’s shirt.');
+    layer.clearRect(0,0,W,H);
+    layer.putImageData(frame,start,y);
+    g.drawImage(layer.canvas,0,0);
+  }
   async function clothing(g,photo,rect,people,i,slot,alpha){
     if(!slot.wardrobe&&!slot.tint)return;
+    if(slot.wardrobe&&gallery.find(slot.wardrobe)?.garment==='flat')
+      return flatTop(g,photo,rect,people,i,slot,alpha);
     const p=people[i],cx=p.x+p.w/2;
     const {left,right}=region(rect,people,i);
     const layer=surface(),neck=p.y+p.h;
@@ -190,12 +301,35 @@ window.fullframe=(()=>{
       }
       check(version);
       close(current);
-      current={still:g.canvas,slots:ready,animated};
+      current={still:g.canvas,slots:ready,animated,photo:photo.id,pic,rect,people,alpha};
       voice=null;paint(null,false);
-    }catch(e){close({slots:ready});throw e}
-    finally{alpha?.close()}
+    }catch(e){close({slots:ready,alpha});throw e}
   }
-  return {paint, starter:seq=>starter=seq, speaker:slot=>voice=slot,
+  // Build one replacement in a separate buffer. Audio, current mouth frame
+  // and both prepared idle sequences stay live while the outfit is loading.
+  async function prepareOutfit(i,slot){
+    const state=current,version=revision;
+    if(!state?.animated||!state.people[i])throw Error('Choose an active speaker first.');
+    const {pic,rect,people,still}=state;
+    if((slot.wardrobe||slot.tint)&&!state.alpha){
+      const mask=await silhouette(state.photo);
+      if(version!==revision||state.alpha)mask.close();else state.alpha=mask;
+      check(version);
+    }
+    const g=surface(),{left,right}=region(rect,people,i);
+    g.drawImage(still,0,0);
+    g.save();
+    g.beginPath();g.rect(Math.round(left),0,Math.round(right)-Math.round(left),H);g.clip();
+    g.drawImage(pic,rect.x,rect.y,rect.w,rect.h);
+    await clothing(g,pic,rect,people,i,slot,state.alpha);
+    g.restore();
+    return ()=>{
+      check(version);
+      if(state!==current||still!==state.still)throw Error('The outfit changed before it was ready.');
+      state.still=g.canvas;
+    };
+  }
+  return {paint,prepareOutfit, starter:seq=>starter=seq, speaker:slot=>voice=slot,
     activate:(p,s)=>open(p,s,true),preview:(p,s)=>open(p,s,false),
     exit:async()=>{++revision;close(current);current=null;voice=null;if(loaded)window.studio.paint(tile)}};
 })();

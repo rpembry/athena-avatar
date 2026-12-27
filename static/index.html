@@ -96,6 +96,10 @@
             <div id="caption" hidden><span></span></div>
           </div>
           <div class="deck">
+            <div id="wardrobeProgress" role="status" aria-live="polite" aria-atomic="true" hidden>
+              <progress aria-label="Wardrobe change in progress"></progress>
+              <span></span>
+            </div>
             <div id="compose">
               <button class="mint" id="talk" disabled>
                 <svg viewBox="0 0 24 24">
@@ -209,7 +213,7 @@
               <div>
                 <select id="designKind" aria-label="Design type"><option value="outfit">New outfit</option><option value="scene">New scene</option><option value="appearance">New appearance</option></select>
                 <textarea id="designText" rows="3" maxlength="1200" aria-label="Description" placeholder="A midnight blue silk jacket with silver embroidery…"></textarea>
-                <p>Generate with OpenAI using this description. Clothing also uses Avatar’s original studio portrait. Each design is billed separately and saved to Photos. You can request a fresh variation or reuse a saved result. Numeric seeds are unavailable.</p>
+                <p>For a couple, name who should wear the outfit. Review one paid OpenAI image at a time. Say or type yes, no, or a change. Saved outfits and the plain black tee are free to wear.</p>
                 <button type="button" id="designGo">Review design</button>
                 <output id="designResult" role="status"></output>
               </div>

@@ -17,7 +17,7 @@ DESIGN = re.compile(
 TERMS = {
     "appearance": r"appearance|avatar|face|portrait|hairstyle|haircut|look with|hair|eyes|freckles",
     "scene": r"scene|view outside|landscape|background|backdrop|scenery|vista|seascape|outdoor view|window view",
-    "outfit": r"outfit|wardrobe|clothing|clothes|costume|gown|tuxedo|dress|suit|cloak|jacket|sweater|jumper|blouse|hoodie|top|blazer|uniform|tunic|vest|sweatshirt|coat|shirt|poncho|cardigan|jumpsuit|parka|robe|bodice|waistcoat|sari|kimono|cape|overalls|turtleneck",
+    "outfit": r"outfit|wardrobe|clothing|clothes|costume|gown|tuxedo|dress|suit|cloak|jacket|sweater|jumper|blouse|hoodie|top|blazer|uniform|tunic|vest|sweatshirt|coat|shirt|tee|poncho|cardigan|jumpsuit|parka|robe|bodice|waistcoat|sari|kimono|cape|overalls|turtleneck",
 }
 
 
@@ -124,16 +124,9 @@ def control(text, pending=None, changes=True):
     if command.startswith(
         ("approve paid", "approve the paid", "i have permission approve paid")
     ):
-        number = re.fullmatch(r"approve (?:the )?paid image (.+)", command)
-        if (
-            kind == "design"
-            and number
-            and CODE.get(number[1], -1) == pending.get("code")
-        ):
-            return result("generate", "Approved one paid image.")
         return result(
             "info",
-            "No charge. Use the approval phrase and number on the current proposal.",
+            "No charge. Ask for a design, then answer the current readback with yes, no or a change.",
         )
     if command in {
         "use this photo",
@@ -156,7 +149,7 @@ def control(text, pending=None, changes=True):
         "make another version",
         "generate another version",
     }:
-        return result("variation", "Each variation needs its own approval.")
+        return result("variation", "Preparing another variation for review.")
     if command in {
         "switch back to avatar",
         "restore your original face",

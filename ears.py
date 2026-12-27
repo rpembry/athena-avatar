@@ -10,7 +10,8 @@ from scipy.signal import resample_poly
 _LOCK = threading.Lock()
 _MODEL = None
 _SENSITIVE = re.compile(
-    r"\b(?:approve|permission|hide|unhide|reveal|show again)\b", re.I
+    r"\b(?:approve|permission|yes|yeah|yep|go ahead|confirm|sounds good|do it|that.s right|hide|unhide|reveal|show again)\b",
+    re.I,
 )
 
 
@@ -32,7 +33,24 @@ def _recognized(segments):
     return text
 
 
-def transcribe(pcm: bytes) -> str:
+def _context(speakers):
+    # Local spelling hints only. Never suggest the answer to a confirmation
+    # or feed prior dialog, a draft or other user data back into recognition.
+    names = [
+        name
+        for name in speakers[:2]
+        if re.fullmatch(r"[\w' .’-]{1,48}", name)
+        and not _SENSITIVE.search(name)
+        and not re.search(r"\b(?:no|cancel|stop|okay|ok)\b", name, re.I)
+    ]
+    return (
+        ", ".join(names) + ". Clothing, T-shirt, shirt, jacket, outfit."
+        if names
+        else None
+    )
+
+
+def transcribe(pcm: bytes, speakers=()) -> str:
     """Transcribe raw 24 kHz little-endian signed 16-bit mono, without a file or network."""
     global _MODEL
     if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2:
@@ -61,7 +79,8 @@ def transcribe(pcm: bytes) -> str:
         segments, _ = _MODEL.transcribe(
             audio,
             language="en",
-            beam_size=3,
+            beam_size=4 if speakers else 3,
+            initial_prompt=_context(speakers),
             temperature=0.0,
             condition_on_previous_text=False,
             vad_filter=True,

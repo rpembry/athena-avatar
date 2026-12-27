@@ -113,11 +113,12 @@ async function startWorld(){
   }
   async function wardrobe(){
     const id=++refreshId;
+    const flat=customFit?.garment==='flat';
     let shirt,opacity;
     if(customFit||selected){
       [shirt,opacity]=await Promise.all([
         customFit?asset(customFit.url):clothes[selected],
-        asset(customFit?'/matte/outfit/'+customFit.id:'/matte/base/'+looks[selected][3])
+        flat?null:asset(customFit?'/matte/outfit/'+customFit.id:'/matte/base/'+looks[selected][3])
       ]);
       if(id!==refreshId)return;
     }
@@ -125,7 +126,19 @@ async function startWorld(){
     g.clearRect(0,0,W,H);
     if(shirt||style.color!=='default'){
       g.save();
-      if(shirt){g.drawImage(shirt,0,0,W,H);g.globalCompositeOperation='destination-in';g.drawImage(opacity,0,0,W,H)}
+      if(flat){
+        // All portrait faces and torsos are aligned to the same studio frame.
+        // Put the garment's neckline at the collar, preserving PNG alpha,
+        // the natural proportions of the print and the wearer's silhouette.
+        const width=W*.86,height=width*shirt.naturalHeight/shirt.naturalWidth;
+        g.imageSmoothingQuality='high';
+        const collar=m.transformPoint({x:256,y:432});
+        g.drawImage(shirt,collar.x-width/2,collar.y,width,height);
+        g.globalCompositeOperation='destination-in';
+        g.setTransform(who.scale);
+        g.drawImage(who.mask,0,0,who.base.width,who.base.height);
+        g.resetTransform();
+      }else if(shirt){g.drawImage(shirt,0,0,W,H);g.globalCompositeOperation='destination-in';g.drawImage(opacity,0,0,W,H)}
       else {g.setTransform(who.scale);g.drawImage(who.base,0,0);g.globalCompositeOperation='destination-in';g.drawImage(who.mask,0,0,who.base.width,who.base.height);g.resetTransform()}
       if(style.color!=='default'){
         const px=g.getImageData(0,688,W,H-688),d=px.data;
@@ -135,7 +148,7 @@ async function startWorld(){
           if(!shirt && i/4/W<58)continue;
           const lum=.24*d[i]+.62*d[i+1]+.14*d[i+2];
           if(!shirt && d[i]>d[i+2] && d[i]>d[i+1]+4)continue;
-          if(customFit && d[i]>d[i+1]+18 && d[i+1]>d[i+2]+10 && d[i+2]>45 && d[i+1]/d[i]>.48)continue;
+          if(customFit && !flat && d[i]>d[i+1]+18 && d[i+1]>d[i+2]+10 && d[i+2]>45 && d[i+1]/d[i]>.48)continue;
           const val=Math.pow(lum/([54,171,112,65][selected]),.8);
           for(let ch=0;ch<3;ch++)d[i+ch]=val*c[ch]+Math.max(0,lum-190)*.4;
         }
@@ -158,11 +171,11 @@ async function startWorld(){
       const shoulders=new Path2D('M0 717H826L849 761L854 1080H0Z M1920 717H1172L1160 760L1150 1080H1920Z');
       ctx.fill(shoulders);ctx.restore();
     }
-    if(shirt)trimShirt(body,new DOMMatrix());
+    if(shirt&&!flat)trimShirt(body,new DOMMatrix());
     cut.canvas.width=512;cut.canvas.height=512;
     cut.save();cut.setTransform(m.inverse().multiply(who.scale));
     cut.drawImage(who.mask,0,0,who.base.width,who.base.height);cut.restore();
-    if(shirt)trimShirt(cut,m.inverse());
+    if(shirt&&!flat)trimShirt(cut,m.inverse());
     makeJewels();
   }
   function paint(tile){
@@ -196,7 +209,7 @@ async function startWorld(){
     document.querySelector('#closet h1').textContent='Dress Avatar';
     document.title='Avatar · Avatar studio';
     try{studioPrefs.setItem('avatar.lastAppearance','avatar')}catch{}
-    ++wardrobeChoice;
+    nextWardrobeChoice();
     customFit=null;selected=0;
     style.color='default';$('color').value='#20465c';highlightFits();
     wardrobe().then(()=>paint(0,resting)).catch(()=>notice('Reload to restore the original look.'));
@@ -227,13 +240,23 @@ async function startWorld(){
       $('identity').textContent=who===avatar?'Avatar studio':who.name;
       document.querySelector('#closet h1').textContent='Dress '+(who.character==='avatar'?'Avatar':who.name);
       document.title='Avatar · Avatar studio';
-      ++wardrobeChoice;customFit=null;selected=0;style.color='default';$('color').value='#20465c';highlightFits();
+      nextWardrobeChoice();customFit=null;selected=0;style.color='default';$('color').value='#20465c';highlightFits();
       if(avatarKey==='main')try{studioPrefs.setItem('avatar.lastAppearance',who.id)}catch{}
       await wardrobe();await restoreFit();if(!restore)notice('Active face · '+who.name);return true;
     }catch(e){notice('Could not load the portrait. Try it again.');return false}finally{busy=false}
   }
   // Photos owns the data. Wardrobe and Scene are views of the same stable records.
-  let wardrobeChoice=0,sceneChoice=0;
+  let wardrobeChoice=0,sceneChoice=0,loadingOutfit=false;
+  const inScene=()=>!!(window.ensemble?.context?.()||window.ensemble?.previewing?.());
+  function outfitProgress(intent,message){
+    if(intent!==wardrobeChoice||(!message&&!loadingOutfit))return;
+    loadingOutfit=!!message;
+    window.makeover?.wardrobeProgress?.(message);
+  }
+  function nextWardrobeChoice(){
+    outfitProgress(wardrobeChoice,'');
+    return ++wardrobeChoice;
+  }
   const catalogItems=new Map(),fitList=$('fitList'),findFit=$('findFit');
   const shortName=p=>p.name.replace(/^Avatar (?:scene|outfit) · /i,'')||p.name;
   const preference=()=> 'avatar.lastOutfit.'+(avatarKey==='main'?'':avatarKey+'.')+who.id;
@@ -265,6 +288,10 @@ async function startWorld(){
         const label=document.createElement('span');
         const tick=document.createElement('i');tick.setAttribute('aria-hidden','true');tick.textContent='✓';
         const crop=document.createElement('div');crop.className='fabricCrop';
+        if(p.garment==='flat'){
+          Object.assign(art.style,{transform:'none',objectFit:'contain',objectPosition:'center'});
+          crop.style.background='#bec9c5';
+        }
         crop.append(art);b.append(crop,label,tick);
         b.onclick=async()=>{
           b.setAttribute('aria-busy','true');
@@ -316,31 +343,52 @@ async function startWorld(){
     if(p?.type!==type)throw Error('No longer in the library');
     return p;
   }
-  async function wear(id){
-    const intent=++wardrobeChoice;
-    const p=await saved(id,'outfit');
-    await Promise.all([asset(p.url),asset('/matte/outfit/'+id)]);
-    if(intent!==wardrobeChoice || catalogItems.get(id)?.type!=='outfit')return false;
-    customFit=catalogItems.get(id);
-    style.color='default';$('color').value='#20465c';
-    await wardrobe();
-    if(intent!==wardrobeChoice)return false;
-    if(findFit.value){findFit.value='';showFits()}
-    rememberFit();highlightFits();
-    const row=fitList.querySelector('[aria-pressed=true]');
-    if(row && (row.offsetTop<fitList.scrollTop || row.offsetTop+row.offsetHeight>fitList.scrollTop+fitList.clientHeight))fitList.scrollTop=row.offsetTop;
-    return true;
+  async function wear(id,restore=false){
+    if(inScene()||busy&&!restore)return false;
+    const intent=nextWardrobeChoice();
+    const current=()=>intent===wardrobeChoice&&!inScene();
+    try{
+      if(!restore)outfitProgress(intent,'Loading the outfit…');
+      const p=await saved(id,'outfit');
+      if(!current())return false;
+      await Promise.all([asset(p.url),p.garment==='flat'?null:asset('/matte/outfit/'+id)]);
+      if(!current()||catalogItems.get(id)?.type!=='outfit')return false;
+      customFit=catalogItems.get(id);
+      style.color='default';$('color').value='#20465c';
+      await wardrobe();
+      if(!current())return false;
+      if(findFit.value){findFit.value='';showFits()}
+      rememberFit();highlightFits();
+      const row=fitList.querySelector('[aria-pressed=true]');
+      if(row && (row.offsetTop<fitList.scrollTop || row.offsetTop+row.offsetHeight>fitList.scrollTop+fitList.clientHeight))fitList.scrollTop=row.offsetTop;
+      return true;
+    }finally{outfitProgress(intent,'')}
   }
   async function restoreFit(){
     let id;
     try{id=studioPrefs.getItem(preference())}catch{}
     if(id && catalogItems.get(id)?.type==='outfit'){
-      try{await wear(id)}catch{notice('Your last outfit could not load. It is still saved.')}
+      try{await wear(id,true)}catch{notice('Your last outfit could not load. It is still saved.')}
     }
   }
 
   async function usePhoto(p){
     if(p.type==='scene'){await changeView({scene_id:p.id})}
+    else if(p.type==='outfit'&&inScene()){
+      const scene=window.ensemble?.context?.();
+      if(!scene||scene.slots.length!==1){
+        notice(scene?'Say who should wear this outfit, or choose it under that speaker’s outfit settings.':'Choose Use scene before applying an outfit.');
+        return false;
+      }
+      const target=window.ensemble.outfitTarget(0);
+      if(!target){notice('Finish your scene changes first.');return false}
+      const intent=nextWardrobeChoice();
+      try{
+        await window.ensemble.applyOutfit(target,p,{
+          current:()=>intent===wardrobeChoice,progress:msg=>outfitProgress(intent,msg)
+        });
+      }finally{outfitProgress(intent,'')}
+    }
     else if(p.type==='outfit'){if(!await wear(p.id))return false}
     else return false;
     notice('Using '+p.name);return true
@@ -348,6 +396,10 @@ async function startWorld(){
   async function update(p,turnId=null){
     const check=()=>{if(turnId!==null&&turn?.id!==turnId)throw Error('Turn cancelled')};
     check();
+    // Scene outfits require a pinned speaker. A generic look patch never
+    // changes the hidden portrait or guesses which speaker was intended.
+    if(inScene()&&(p.role||p.outfit_id||p.hat||p.necklace||p.color||p.appearance_id||
+      (p.description&&p.design_kind!=='scene')))throw Error('Choose a speaker before changing outfits.');
     if(p.appearance_id && !window.makeover.queue(p.appearance_id))throw Error('Unavailable look');
     if(p.role&&looks.some(x=>x[0]===p.role))choose(looks.findIndex(x=>x[0]===p.role));
     if(p.outfit_id && !(await wear(p.outfit_id)))throw Error('Unavailable outfit');
@@ -379,7 +431,7 @@ async function startWorld(){
   window.studio={
     settings:()=>window.preferences.settings,
     activate,usePhoto,paint,notice,catalog,revoke,
-    cancelChanges(){++wardrobeChoice;++sceneChoice},
+    cancelChanges(){nextWardrobeChoice();++sceneChoice},
     select(id){selectedPhoto=id;nextUpload=null;if(socket?.readyState===1)socket.send(JSON.stringify({type:'selection',id}))},
     uploaded(p,fit){
       selectedPhoto=p.id;nextUpload={id:p.id,fit:fit||'ready',file:!p.caption&&!p.tags?.length};
@@ -396,7 +448,7 @@ async function startWorld(){
       if(isNew){obj.fit=nextUpload.fit;if(mode!=='sample')nextUpload=null}
       return obj;
     },
-    role(){++wardrobeChoice;customFit=null;style.color='default';$('color').value='#20465c';rememberFit();highlightFits();wardrobe().catch(()=>notice('Unable to change the outfit.'))},
+    role(){nextWardrobeChoice();customFit=null;style.color='default';$('color').value='#20465c';rememberFit();highlightFits();wardrobe().catch(()=>notice('Unable to change the outfit.'))},
     async message(m){
       if(m.type==='saved')notice('Saved · '+m.title);
       if(m.type==='photo'){window.gallery.photoUpdated(m.photo);notice('Filed · '+m.photo.folder+' / '+m.photo.name)}

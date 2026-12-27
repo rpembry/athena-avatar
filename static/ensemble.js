@@ -90,6 +90,7 @@
   const boxes=[],tints=['',''],customVoices=['',''];
   let pairMode=false,saved=null,stale=false,saving=false,dirty=false;
   let source=null, index=0, active=null, preview=false, displayed=[], rendering=false, busy=false, epoch=0, detected=false;
+  let editVersion=0,shownVersion=-1,outfitVersion=0,finishRender=null;
   const permitted=()=>source&&$('fullRights').checked;
   const guarded=(fn)=>async()=>{
     if(busy)return;
@@ -186,7 +187,7 @@
     if(b){$('fullWidth').value=b.w;$('fullHeight').value=b.h}
   }
   function edit(){
-    dirty=true;
+    ++editVersion;dirty=true;
     if(active||preview) status('Changes are staged. Preview again or choose Use scene to apply.');
   }
   function move(cx,cy,w=boxes[index].w,h=boxes[index].h){
@@ -209,10 +210,16 @@
   function clearStage(){
     if(!active&&!preview&&!rendering)return;
     rendering=false;
+    finishRender?.();
+    ++outfitVersion;
+    if(active){
+      window.makeover?.clearQueue?.();
+      window.makeover?.clear?.();
+    }
     if(turn||call||mic)endMic();
     speaker(null);active=null;preview=false;displayed=[];
-    window.personas?.voiceLabel();
     banner.hidden=true;banner.firstElementChild.textContent='';
+    window.personas?.voiceLabel();
     document.body.classList.remove('fullView','fullDraft');
     void fullframe.exit().catch(()=>alertUser('Reload the studio to restore the original view.'));
   }
@@ -245,7 +252,7 @@
     for(const detail of root.querySelectorAll('details'))detail.open=false;
   }
   function open(photo,pair=false){
-    if(!loaded||!window.fullframe){alertUser('Wait until the studio is ready.');return}
+    if(!loaded||window.personas?.isLoading?.()||!window.fullframe){alertUser('Wait until the studio is ready.');return}
     if(busy){alertUser('Wait for the current photo to finish loading.');return false}
     const chosen=photo&&gallery.fullPhotos().find(p=>p.id===photo.id);
     if(pair&&!chosen){
@@ -265,7 +272,7 @@
     return true;
   }
   function exit(){
-    ++epoch;busy=$('fullInputs').disabled=false;
+    ++epoch;saving=busy=$('fullInputs').disabled=false;
     resetPair();
     select(null);
     root.hidden=true;
@@ -292,6 +299,7 @@
     if(!detected)$('fullCount').value=String(found.length);
     detected=true;
     if(count()!==found.length){status('The number of faces differs from your selection. Check the photo and boxes.',true);return}
+    if(active)edit();
     index=0;found.forEach((b,i)=>{boxes[i]={x:b.x,y:b.y,w:b.w,h:b.h}});
     draw();check();status('Check each box and choose a face for each speaker.');
   }
@@ -328,10 +336,11 @@
     return people;
   }
   function couple(row=null,activate=false){
-    if(!loaded||busy||!window.fullframe)throw Error('Wait for the studio to finish loading.');
+    if(!loaded||busy||window.personas?.isLoading?.()||!window.fullframe)throw Error('Wait for the studio to finish loading.');
     const photo=row&&gallery.fullPhotos().find(p=>p.id===row.scene?.photo);
     if(row&&(!photo||!row.available||!row.scene?.confirm||row.scene.slots.length!==2))
       throw Error('This couple is unavailable. Check the photo and prepared faces.');
+    if(!root.hidden&&!leave())return false;
     if(!open())throw Error('The studio is unavailable. Try again.');
     resetPair();
     pairMode=true;saved=row;
@@ -360,7 +369,7 @@
     });
     $('fullRights').checked=true;
     draw();check();status('Edit either speaker and save your changes, or choose Use scene.');
-    if(activate)stageScene(true,true)();
+    if(activate)return stageScene(true,true)();
   }
   function checkCouples(rows){
     if(!saved||saving)return;
@@ -393,8 +402,8 @@
       const sameFrame=active?.photo===scene.photo&&active.slots.length===2&&people.every((s,i)=>
         ['x','y','w','h','profile','persona','wardrobe','tint'].every(k=>active.slots[i][k]===s[k]));
       if(sameFrame){
-        displayed=people;active=scene;window.personas.voiceLabel();
-        banner.firstElementChild.textContent=saved.name;
+        displayed=people;active=scene;shownVersion=editVersion;
+        banner.firstElementChild.textContent=saved.name;window.personas.voiceLabel();
         status('Saved in My avatars. The selected voices apply on the next live turn. Preview replays the same recording.');
       }else status('Saved in My avatars. Choose Use scene to apply this couple.');
     }finally{saving=false;check()}
@@ -404,27 +413,87 @@
       if(!permitted()||stale)return;
       if(phase!=='idle'||turn||mic)throw Error('Finish the current turn and end the call before changing scenes.');
       const people=snapshot(animate);
-      rendering=true;status('Loading the scene…');
+      const done=window.personas?.loading?.(saved?.name||people.map(p=>p.name).join(' & '),{swap:animate});
+      const finish=()=>{if(finishRender===finish){finishRender=null;done?.()}};
+      finishRender=finish;
       try{
-        if(animate)await fullframe.activate(source,people);
-        else await fullframe.preview(source,people);
-      }catch(e){if(version===epoch)clearStage();throw e}
-      if(version!==epoch)return;
-      if(newChat)window.personas.clearChat();
-      rendering=false;displayed=people;
-      active=animate?{photo:source.id,slots:people,confirm:true}:null;preview=!animate;
-      window.personas.voiceLabel();
-      document.body.classList.add('fullView');
-      document.body.classList.toggle('fullDraft',preview);
-      banner.hidden=false;
-      const label=(saved&&!dirty)?saved.name:people.map(s=>s.name).join(' & ');
-      banner.firstElementChild.textContent=(preview?'Preview · ':'')+label;
-      const hint=document.querySelector('meta[name="studio-paid"]')?.content==='no'
-        ?'Preview uses the same recorded voice. Live calls are unavailable on this account.'
-        :'Preview uses the same configured recording. Start a call to hear the selected voices.';
-      status(animate?'Scene active. '+hint:'Preview only. Choose a prepared face for each person, then Use scene.');
-      if(matchMedia('(max-width:950px)').matches)$('studio').scrollIntoView({behavior:'smooth',block:'start'});
+        rendering=true;status('Loading the scene…');
+        try{
+          if(animate)await fullframe.activate(source,people);
+          else await fullframe.preview(source,people);
+        }catch(e){if(version===epoch)clearStage();throw e}
+        if(version!==epoch)return;
+        if(newChat)window.personas.clearChat();
+        rendering=false;displayed=people;
+        active=animate?{photo:source.id,slots:people,confirm:true}:null;preview=!animate;
+        document.body.classList.add('fullView');
+        document.body.classList.toggle('fullDraft',preview);
+        banner.hidden=false;
+        const label=(saved&&!dirty)?saved.name:people.map(s=>s.name).join(' & ');
+        banner.firstElementChild.textContent=(preview?'Preview · ':'')+label;
+        shownVersion=editVersion;window.personas.voiceLabel();
+        const hint=document.querySelector('meta[name="studio-paid"]')?.content==='no'
+          ?'Preview uses the same recorded voice. Live calls are unavailable on this account.'
+          :'Preview uses the same configured recording. Start a call to hear the selected voices.';
+        status(animate?'Scene active. '+hint:'Preview only. Choose a prepared face for each person, then Use scene.');
+        if(matchMedia('(max-width:950px)').matches)$('studio').scrollIntoView({behavior:'smooth',block:'start'});
+      }catch(err){if(version===epoch)alertUser(err.message);throw err}
+      finally{finish()}
     });
+  }
+  // Pin the currently displayed assignment, never just a speaker index.
+  function outfitTarget(which){
+    if(!active||busy||saving||stale||!permitted()||rendering||shownVersion!==editVersion||saved&&dirty)return null;
+    const slot=typeof which==='string'?active.slots.findIndex(p=>p.name===which):which;
+    if(!Number.isInteger(slot)||!active.slots[slot])return null;
+    return Object.freeze({scene:active,slot,name:active.slots[slot].name,pair:saved,version:shownVersion});
+  }
+  function outfitCurrent(t){
+    return !!t&&!!active&&active===t.scene&&active.slots[t.slot]?.name===t.name&&
+      saved===t.pair&&!stale&&!rendering&&permitted()&&t.version===editVersion;
+  }
+  async function applyOutfit(target,photo,{current=()=>true,progress=()=>{}}={}){
+    if(busy||saving)throw Error('Finish the current scene change first.');
+    const request=++outfitVersion,id=photo===null?'':photo?.id;
+    function verify(){
+      if(request!==outfitVersion||!outfitCurrent(target)||!current())
+        throw Error('The scene or request changed. No new outfit was applied.');
+      if(photo!==null&&!gallery.looksForStudio().some(p=>p.type==='outfit'&&p.id===id))
+        throw Error('That outfit is no longer available.');
+    }
+    verify();
+    const {name,slot}=target;
+    const people=active.slots.map((s,i)=>i===slot?{...s,wardrobe:id,tint:''}:s);
+    const scene={...active,slots:people};
+    progress(id?'Fitting the outfit on '+name+'…':'Restoring the original outfit on '+name+'…');
+    // Prepare off-screen while the existing scene keeps talking. Recheck the
+    // request after loading and before touching the saved pair or shown frame.
+    const commit=await fullframe.prepareOutfit(slot,people[slot]);
+    verify();
+    if(busy||saving)throw Error('Finish the current scene change first.');
+    const version=epoch;
+    try{
+      let result=null;
+      if(saved){
+        saving=busy=$('fullInputs').disabled=true;check();
+        progress('Saving '+name+'’s outfit…');
+        verify();
+        result=await gallery.request('/couples',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'edit',id:saved.id,revision:saved.revision,name:saved.name,scene})});
+        verify();
+      }
+      commit();
+      if(result)saved=result.item;
+      displayed=people;active=scene;
+      tints[slot]='';field('Tint',slot).value='#446681';
+      refresh();field('Fit',slot).value=id;draw();
+      if(result)window.makeover.savedCouples(result.items);
+      status(name+'’s outfit changed.'+(result?' Saved in My avatars.':''));
+      if(result)window.personas?.savedCouples?.(result.items);
+      return {name,saved:!!result};
+    }finally{
+      if(version===epoch){saving=busy=$('fullInputs').disabled=false;check()}
+    }
   }
   function leave(){
     if(saving)return false;
@@ -510,5 +579,6 @@
   map.onpointermove=place;
   map.onlostpointercapture=()=>{drag=null};
   window.addEventListener('avatar-settings',refresh);
-  window.ensemble={open,exit,revoke,refresh,speaker,couple,checkCouples,previewing:()=>preview||rendering,context:()=>active};
+  window.ensemble={open,exit,leave,activeCouple:()=>active&&!dirty&&shownVersion===editVersion?saved?.id:null,sceneLabel:()=>banner.firstElementChild.textContent,
+    cancelBusy:()=>busy,outfitTarget,outfitCurrent,applyOutfit,revoke,refresh,speaker,couple,checkCouples,previewing:()=>preview||rendering,context:()=>active};
 })();

@@ -10,6 +10,7 @@ import advisors
 import atelier
 import home
 import library
+import orders
 import profiles
 import voice
 
@@ -139,6 +140,22 @@ class Director:
         if not home.settings(self.character)["changes"]:
             return {"ok": False, "reason": "Looks locked"}
         patch = dict(patch)
+        names = [p["name"] for p in self.ensemble["slots"]] if self.ensemble else []
+        async def suggest(kind, details, source=None):
+            # Model tools can propose. Only an actual user turn can confirm.
+            slot = orders.wearer(orders.words(self.request_text), names) if kind == "outfit" else None
+            if atelier.SENSITIVE.search(details) or "@" in details:
+                return {"ok": False, "reason": "Leave out links and personal details."}
+            if names and kind == "outfit":
+                details = orders.spec(details, names)
+            msg = self.orders.propose(self, kind, details, slot, force=True, source=source)
+            await self.send("control", spoken=self.local_transcript is not None, **msg)
+            return {"ok": msg["action"] != "info", "applied": {}, "status": msg["note"]}
+
+        if patch.get("description"):
+            return await suggest(patch.get("design_kind", "outfit"), patch["description"])
+        if names and set(patch) & {"role", "color", "hat", "necklace"}:
+            return {"ok": False, "reason": "Describe the outfit and name the person who should wear it."}
         if "appearance_id" in patch:
             target = patch["appearance_id"]
             try:
@@ -188,6 +205,8 @@ class Director:
                         "ok": False,
                         "reason": f"That {kind} is no longer available.",
                     }
+                if names and kind == "outfit":
+                    return await suggest(kind, item["name"], item["id"])
                 confirmed[label_key] = item["name"]
         # Mirror world.changeView for the spoken receipt until the next browser snapshot.
         fresh = "scene_id" in patch or "scene" in patch

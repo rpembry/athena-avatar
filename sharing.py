@@ -98,20 +98,21 @@ def _image(key, kind):
     allowed = ("portrait", "photo") if kind == "photo" else ("outfit",)
     if meta["type"] not in allowed or meta["status"] != "ready":
         raise ValueError(_FAILED)
-    return catalog._clean_image(
+    clean = catalog._clean_image(
         io.BytesIO(raw), "JPEG" if meta["mime"] == "image/jpeg" else "PNG"
     )
+    return clean, meta.get("garment") if kind == "outfit" else None
 
 
 def _stage(selection, folder, receipt):
     _, photo, people = selection
     images, faces = {}, {"avatar": "avatar"}
     if photo:
-        images[photo] = (_image(photo, "photo"), "Couple photo", "photo")
+        images[photo] = (*_image(photo, "photo"), "Couple photo", "photo")
     for person in people:
         outfit = person.get("wardrobe")
         if outfit and outfit not in images:
-            images[outfit] = (_image(outfit, "outfit"), "Couple outfit", "outfit")
+            images[outfit] = (*_image(outfit, "outfit"), "Couple outfit", "outfit")
         key = person["profile"]
         if key in faces:
             continue
@@ -165,7 +166,8 @@ def _persona(db, name, person):
 def _publish(db, selection, images, faces):
     name, photo, people = selection
     ids = {
-        old: library.add(*args, transaction=db)["id"] for old, args in images.items()
+        old: library.add(raw, title, kind, transaction=db, garment=mode)["id"]
+        for old, (raw, mode, title, kind) in images.items()
     }
     for person in people:
         person["profile"] = faces[person["profile"]]

@@ -92,6 +92,7 @@ def shared_photo(row):
         height=row["height"],
         created_at=row["published"],
         updated_at=row["published"],
+        **({"garment": "flat"} if row.get("garment") == "flat" else {}),
     )
 
 
@@ -185,6 +186,8 @@ def promote(kind, source_id, name):
             )
             width, height, mime, _ = library._inspect(clean)
             (folder / "image").write_bytes(clean)
+            if kind == "outfit" and meta.get("garment") == "flat":
+                row["garment"] = "flat"
             row.update(
                 mime=mime,
                 width=width,

@@ -21,6 +21,7 @@ from dotenv import dotenv_values
 from PIL import Image
 
 import accounts
+import garment
 import library
 
 from deployment import setting
@@ -89,7 +90,7 @@ class DesignError(Exception):
         self.status = status
 
 
-def _request(kind, description):
+def _request(kind, description, *, flat=False):
     payload = dict(
         model=MODEL,
         size=SIZE,
@@ -97,8 +98,12 @@ def _request(kind, description):
         complexity="medium",
         n=1,
         output_format="png",
-        prompt=INSTRUCTIONS[kind] + "\n\n" + description,
+        prompt=garment.prompt(description) if flat else INSTRUCTIONS[kind] + "\n\n" + description,
     )
+    if flat:
+        # Product shots are text-only. A scene, portrait, identity or source
+        # template is never required to design a reusable isolated garment.
+        return "generations", payload
     if kind == "outfit":
         # No path, photo ID, input image or URL from the browser is accepted here.
         if not TEMPLATE_SHA256 or not TEMPLATE.is_file():
@@ -308,7 +313,7 @@ async def _send(endpoint, payload, key):
         ) from None
 
 
-def _preserve(response, kind, description, token):
+def _preserve(response, kind, description, token, flat=False):
     try:
         png = base64.b64decode(response["data"][0]["b64_json"], validate=True)
         with Image.open(io.BytesIO(png), formats=["PNG"]) as im:
@@ -337,9 +342,18 @@ def _preserve(response, kind, description, token):
     label = re.sub(r'[/\\<>:"|?*]+', " ", description)
     label = " ".join(label.split())[:85].strip(" .")
     name = "Avatar " + kind + (" · " + label if label else "") + ".png"
+    if flat:
+        try:
+            png = garment.isolate(png)
+        except (ValueError, RuntimeError, OSError):
+            raise DesignError(
+                "The image was saved privately, but a complete garment could not be isolated. "
+                "Your current outfit is unchanged. Check usage before trying again."
+            ) from None
+        name = (label or "Outfit") + ".png"
     try:
         photo_type = "portrait" if kind == "appearance" else kind
-        return library.add(png, name, kind=photo_type)
+        return library.add(png, name, kind=photo_type, garment="flat" if flat else None)
     except (ValueError, OSError):
         raise DesignError(
             "The design was saved in private artifacts but could not be added to the photo library.",
@@ -347,7 +361,7 @@ def _preserve(response, kind, description, token):
         ) from None
 
 
-async def create(kind, description):
+async def create(kind, description, *, flat=False):
     if accounts.current().demo or not accounts.current().paid:
         raise DesignError("Paid designs are unavailable for this session.", 403)
     key = _key()
@@ -355,7 +369,7 @@ async def create(kind, description):
         raise DesignError(
             "The OpenAI setup is unavailable on this computer.", 503
         )
-    route, payload = _request(kind, description)
+    route, payload = _request(kind, description, flat=flat)
     token = uuid.uuid4().hex
     _artifacts().mkdir(mode=0o700, parents=True, exist_ok=True)
     _record(token, kind, "pending")
@@ -367,7 +381,7 @@ async def create(kind, description):
         model = response.get("model", MODEL)
         if isinstance(model, str) and (model == MODEL or model.startswith(MODEL + "-")):
             usd = estimate(usage)
-        photo = await asyncio.to_thread(_preserve, response, kind, description, token)
+        photo = await asyncio.to_thread(_preserve, response, kind, description, token, flat)
     except Exception:
         _record(token, kind, "incomplete", usage, usd, req)
         raise
@@ -375,7 +389,7 @@ async def create(kind, description):
     return dict(ok=True, photo=photo, usd=usd)
 
 
-def install(app, host):
+def install(app, host, authorize=None):
     lock = asyncio.Lock()
 
     def reply(body, status=200):
@@ -403,8 +417,10 @@ def install(app, host):
         if not isinstance(data, dict) or data.get("confirm") is not True:
             return fail("Confirm this paid image request before creating it.", 403)
         kind, description = data.get("kind"), data.get("description")
+        flat = data.get("garment") == "flat"
         if (
-            set(data) != {"kind", "description", "confirm"}
+            set(data) - {"kind", "description", "confirm", "garment", "intent"}
+            or ("garment" in data and (not flat or kind != "outfit"))
             or not isinstance(kind, str)
             or kind not in INSTRUCTIONS
             or not isinstance(description, str)
@@ -420,13 +436,24 @@ def install(app, host):
                 "Enter up to 1,200 characters of design details without links, private codes or attachments.",
                 400,
             )
+        if flat and "@" in description:
+            return fail("Use just the clothing details.", 400)
         if lock.locked():
             return fail(
                 "A design is already being created. Wait for it to finish.", 409
             )
         async with lock:
+            # Only a newly confirmed intent may submit a conversation order.
+            data["description"] = description
+            if (
+                not accounts.current().paid or accounts.current().demo
+                or not isinstance(data.get("intent"), str)
+                or not re.fullmatch(r"[a-f0-9]{32}", data["intent"])
+                or authorize is None or not authorize(data)
+            ):
+                return fail("That order is no longer current. Ask for a new readback.", 403)
             try:
-                return reply(await create(kind, description))
+                return reply(await create(kind, description, flat=True) if flat else await create(kind, description))
             except DesignError as err:
                 return fail(str(err), err.status)
             except Exception:
@@ -434,6 +461,22 @@ def install(app, host):
                     "The design could not be saved. Check the library and usage before retrying.",
                     503,
                 )
+
+    async def local_tee(req):
+        if (
+            accounts.current().demo or req.host != host
+            or req.headers.get("Origin") != "http://" + host
+            or req.content_type != "application/json"
+        ):
+            raise web.HTTPForbidden()
+        try:
+            data = json.loads(await library._read(req, 256))
+            if data != {"color": "black"}:
+                return fail("Choose a plain black tee.", 400)
+            photo = await asyncio.to_thread(garment.tee, data["color"])
+            return reply(dict(ok=True, photo=photo, usd=0))
+        except (ValueError, RecursionError, OSError):
+            return fail("Could not save a local tee. Try again.", 400)
 
     async def summary(req):
         if req.host != host:
@@ -444,4 +487,5 @@ def install(app, host):
             return fail("Image estimates are temporarily unavailable.", 503)
 
     app.router.add_post("/design", submit)
+    app.router.add_post("/garment/tee", local_tee)
     app.router.add_get("/design/totals", summary)

@@ -1,11 +1,38 @@
 #avatarBar,#avatarDialog .av-head,#avatarList article{display:flex;align-items:center;justify-content:space-between;gap:10px}
-#avatarBar{margin:0 0 10px;min-width:0}
-#avatarBar label{flex:1;display:flex;align-items:center;gap:10px;min-width:0;font:500 13px system-ui;color:var(--soft)}
-#avatarPicker{color-scheme:dark;font:550 14px system-ui;color:var(--fg);border:1px solid #3b4a42;background:var(--card);border-radius:10px;min-width:0;min-height:39px;width:100%;padding:6px 7px;text-overflow:ellipsis;cursor:pointer}
+#avatarBar{margin:0 0 12px;min-width:0}
+#avatarBar label{flex:1;display:flex;align-items:center;gap:12px;min-width:0;font:550 13px system-ui;color:var(--soft);white-space:nowrap}
+#avatarPicker{color-scheme:dark;font:600 15px system-ui;color:var(--fg);border:1px solid #567a65;background:#192b22;border-radius:12px;min-width:0;min-height:44px;width:100%;padding:6px 11px;text-overflow:ellipsis;cursor:pointer}
+#avatarPicker:hover:not(:disabled){border-color:var(--mint)}
+#avatarPicker:disabled{cursor:wait;opacity:.75}
+#avatarPicker optgroup,#avatarPicker option{background:var(--card)}
 #avatarPicker:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
-#avatars{display:flex;align-items:center;gap:6px;flex:none;min-height:40px;padding:4px 7px;border-radius:9px;font:550 13px system-ui;color:var(--mint)}
+#avatars{display:flex;align-items:center;justify-content:center;gap:7px;flex:none;min-height:44px;min-width:44px;padding:4px 10px;border-radius:12px;font:550 13px system-ui;color:var(--mint);background:#1c2721}
 #avatars svg{width:18px;height:18px}
 #avatars:hover{background:#22372c}
+#avatarBar #fullSceneBar{margin:0;padding:0;border:0;background:none;flex:none}
+#avatarBar #fullSceneBar strong{display:none}
+#avatarBar #fullSceneBar button{min-height:44px;padding:0 6px}
+#fullPanel.av-playing :is(.fullHeading,#fullInputs){display:none}
+#playingCouple .fullRow{align-items:center;margin-block:12px}
+#playingCouple ul{display:grid;gap:7px;margin:0;padding:0;list-style:none}
+#playingCouple li{display:flex;align-items:center;justify-content:space-between;gap:14px;background:var(--card);border:1px solid #33433b;border-radius:12px;padding:11px 14px}
+#playingCouple li strong{font-weight:550;overflow-wrap:anywhere}
+#playingCouple li span{color:var(--mint);font-size:14px}
+#fullPanel #playingCouple p{font-size:15px;margin-top:15px;overflow-wrap:anywhere}
+#avatarLoading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;z-index:4;background:#08161055;padding:12px}
+#avatarLoading>span{display:flex;align-items:center;gap:12px;padding:12px 18px;max-width:min(95%,36em);font:550 15px/1.4 system-ui;color:#f4fff7;overflow-wrap:anywhere;background:#0c1b15ed;border:1px solid #a0e5bc50;box-shadow:0 5px 22px #071e1455;border-radius:16px}
+#avatarLoading>span:before{content:"";flex:none;width:19px;height:19px;border:3px solid #527460;border-top-color:var(--mint);border-radius:50%;animation:av-spin .85s linear infinite}
+@keyframes av-spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){#avatarLoading>span:before{animation:none}}
+#studio:fullscreen:has(#avatarBar) :is(.screen,.deck){width:min(97vw,calc((100dvh - 206px) * 16 / 9))}
+@media(max-width:610px),(max-height:535px){
+  #avatarBar{align-items:flex-end;gap:6px;margin-bottom:9px}
+  #avatarBar label{align-items:flex-start;flex-direction:column;gap:5px;font-size:12px}
+  #avatarBar:has(#fullSceneBar:not([hidden])) #avatars span{display:none}
+  #avatarPicker{padding-inline:7px}
+  #studio:fullscreen:has(#avatarBar) :is(.screen,.deck){width:min(97vw,max(290px,calc((100dvh - 246px) * 16 / 9)))}
+}
+@media(max-width:369px),(max-height:535px){#avatars span{display:none}}
 #closet .section-head{gap:5px}
 #closet .section-head h1,#identity{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #closet .section-head button{flex-shrink:0}

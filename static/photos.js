@@ -224,6 +224,7 @@
   function drawFaces() {
     window.makeover?.refresh([...faces.values()],active,offline);
     window.ensemble?.refresh();
+    window.personas?.syncPicker();
     ui.worker.textContent=offline?'Connection lost':worker?'Worker online':'Worker offline';
     ui.worker.classList.toggle('ph-online',worker&&!offline);
     const faceItems=[originals,...[...faces.values()].filter(f=>f.status==='ready')];
@@ -248,13 +249,19 @@
       toast('Choose Edit in My avatars to change this avatar’s face.');
       return false;
     }
-    if(ui.faces.getAttribute('aria-busy')==='true')return;
+    if(ui.faces.getAttribute('aria-busy')==='true'||(!restore&&window.personas?.isLoading()))return false;
+    if(!restore&&!persona&&!$('fullPanel').hidden){
+      if(call||mic||turn){toast('End the call or finish the turn before leaving this scene.');return false}
+      if(!window.ensemble.leave())return false;
+    }
+    const name=persona&&persona.id!=='main'?persona.name:profile.name;
+    const done=window.personas?.loading(name,{swap:!restore});
     ui.faces.setAttribute('aria-busy','true');
     try{
       const ok=await gs().activate(profile,restore,persona);
       if(ok!==false) {active=profile.id;drawFaces()}
       return ok;
-    }finally{ui.faces.removeAttribute('aria-busy')}
+    }finally{ui.faces.removeAttribute('aria-busy');done?.()}
   }
   function poll() {
     clearTimeout(polling);
@@ -577,7 +584,7 @@
     panel('photos');
     ui.file.click();
   }
-  window.gallery={current,activate,
+  window.gallery={current,activate,activeFace:()=>active,
     fullPhotos:()=>[...photos.values()].filter(p=>!p.shared&&['photo','portrait'].includes(p.type)&&p.status==='ready'),
     readyFaces:()=>[...faces.values()].filter(f=>f.status==='ready'),
     hasFace:id=>faces.has(id),visibilityChanged,refreshFaces,request,find:id=>photos.get(id),init,context,photoUpdated,openPhoto,review,looksForStudio,addOutfit};

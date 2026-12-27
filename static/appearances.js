@@ -21,6 +21,8 @@ window.makeover=(()=>{
     });
   }
   function clear(){
+    wardrobeProgress('');
+    $('approve').hidden=false;
     ++portraitEpoch; ++revision;
     clearTimeout(expiry);proposal=null;
     $('proposal').hidden=true;$('proposalImage').removeAttribute('src');$('rights').checked=false;
@@ -63,23 +65,16 @@ window.makeover=(()=>{
   }
   function show(item){
     clear();
-    const fit=item.kind==='fit',p=item.photo;
-    const compute=engine(item.backend);
-    $('fitComputeLabel').hidden=!fit;
+    const p=item.photo,compute=engine(item.backend);
     proposal=item;
-    $('proposalTitle').textContent=fit?'Preview appearance':'New '+item.type+' · Review';
-    $('proposalDescription').textContent=fit?'':item.description;
-    $('terms').textContent=fit?'':'One paid OpenAI image · 1536 × 864 · medium quality. Sends this description'+(item.type==='outfit'?' and the original fictional template':'')+'. No advance estimate. Cost is tracked from reported usage. Saved to Photos.';
-    $('rightsLine').hidden=!fit||item.generated;
-    $('portraitLabel').hidden=$('proposalImage').hidden=!fit;
-    $('editDraft').hidden=fit;
-    $('pairPhoto').hidden=!fit||!!item.crop;
-    if(fit&&!item.crop)$('proposalDescription').textContent='One person? Approve a single face below. For two, choose Use two speakers.';
-    $('approve').disabled=fit;
-    $('approve').textContent=fit?'Approve & prepare':'Approve paid image';
-    $('phrase').textContent=fit?'':'Say or type “Please approve the paid image '+item.code+'”';
+    $('fitComputeLabel').hidden=$('portraitLabel').hidden=$('proposalImage').hidden=false;
+    $('proposalDescription').textContent=item.crop?'':'One person? Approve a single face below. For two, choose Use two speakers.';
+    $('rightsLine').hidden=item.generated;
+    $('editDraft').hidden=true;
+    $('pairPhoto').hidden=!!item.crop;
+    $('approve').disabled=true;
     $('proposal').hidden=false;
-    if(fit){
+    {
       populate($('fitCompute'),item.backend);
       const paid=item.backend==='modal';
       if(paid)item.code=freshCode();
@@ -102,14 +97,11 @@ window.makeover=(()=>{
     $('proposal').scrollIntoView({block:'nearest',behavior:'smooth'});
   }
   function draft(type,description){
-    description=description.trim();
-    if(!Object.hasOwn(types,type)||posting||!description)return false;
-    $('designKind').value=type;$('designKind').onchange();$('designText').value=description;
-    last={type,description};
-    let code;
-    do {code=20+crypto.getRandomValues(new Uint8Array(1))[0]%80} while(code===proposal?.code);
-    status('');show({kind:'design',code,type,description});
-    logMessage('Studio',description+' · Paid image pending approval.','note');
+    if(posting||!Object.hasOwn(types,type)||!description?.trim())return false;
+    if(!send('text',description.trim(),type)){
+      status('Wait for the current reply to finish, then review the design.');
+      return false;
+    }
     return true;
   }
   function edit(type,description=''){
@@ -131,24 +123,103 @@ window.makeover=(()=>{
     const prior=retry||existing;
     show({kind:'fit',character,backend:prior?.backend||chosen,photo,generated,retry:prior,loaded:false,crop,label:crop});
   }
-  async function generate(item){
-    status('Creating one '+item.type+'… You can keep talking.',true);
-    const result=await gallery.request('/design',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({kind:item.type,description:item.description,confirm:true})});
-    const p=result.photo;
-    if(item.revision!==revision){
-      // The old request may have been billed. Preserve its receipt and asset,
-      // but never select it, touch the current proposal, or notify a provider.
-      gallery.photoUpdated(p);
-      logMessage('Studio','Earlier design saved to Photos only · '+(result.usd==null?'cost unconfirmed':'est. $'+result.usd.toFixed(4)),'note');
-      return;
+  let noticeTimer;
+  function wardrobeProgress(message,done=false){
+    const box=$('wardrobeProgress');
+    if(!box)return;
+    clearTimeout(noticeTimer);
+    box.hidden=!message;
+    box.querySelector('progress').hidden=done;
+    box.querySelector('span').textContent=message;
+    if(done)noticeTimer=setTimeout(()=>wardrobeProgress(''),5500);
+  }
+  function recipient(m){
+    const scene=window.ensemble?.context();
+    if(!scene&&m.slot==null)return null;
+    const picked=window.ensemble?.outfitTarget(m.slot);
+    if(!picked||picked.name!==m.target)throw Error('The person on screen changed. Please ask again.');
+    return picked;
+  }
+  function review(m){
+    clear();status('');
+    const target=m.kind==='outfit'&&m.action!=='which'?recipient(m):null;
+    const which=m.action==='which';
+    const item=proposal={kind:m.action,type:m.kind,review:m.review,target,
+      description:m.description,wearer:m.target,readback:m.turn,heard:false,spoken:m.spoken};
+    $('proposalTitle').textContent=which?'Who should wear it?':m.target?'Outfit for '+m.target:'New '+m.kind;
+    $('proposalDescription').textContent=which?m.note:m.description;
+    $('terms').textContent=which?'':('One paid OpenAI image · '+(m.flat?'Clothing description only. No photo sent.':
+      m.kind==='outfit'?'Uses the original studio template.':'Description only.')+' Cost tracked after generation.');
+    $('phrase').textContent=which?'Say or type a name, or say “cancel”.':'Say or type “yes”, “no”, or tell me what to change.';
+    for(const id of ['portraitLabel','fitComputeLabel','proposalImage','rightsLine','pairPhoto','editDraft','approve'])$(id).hidden=true;
+    $('proposal').hidden=false;
+    $('proposal').scrollIntoView({block:'nearest'});
+    expiry=setTimeout(()=>{if(proposal===item){clear();status('Design review expired. Ask again to continue.')}},150000);
+  }
+  function heard(id,played){
+    if(proposal?.readback===id&&(!proposal.spoken||played))proposal.heard=true;
+  }
+  async function fulfill(m,snapshot){
+    const paid=m.action==='order';
+    if(paid&&(!snapshot||proposal!==snapshot||!snapshot.heard||snapshot.kind!=='review'||
+        snapshot.review!==m.review||m.order.kind!==snapshot.type||m.order.description!==snapshot.description)){
+      throw Error('The design changed. Please review it again.');
     }
-    gallery.openPhoto(p);
-    const where={appearance:'Photos',outfit:'Wardrobe and Photos',scene:'Scene and Photos'}[item.type];
-    status('Saved to '+where+' · '+(result.usd==null?'Cost unconfirmed':'est. $'+result.usd.toFixed(4)),true);
-    if(item.type==='appearance')return p;
-    studio.uploaded(p,'ready');
-    try{await studio.usePhoto(p)}catch{studio.notice('Saved to '+where+'. Choose it again to apply.')}
+    const kind=paid?m.order.kind:'outfit';
+    const target=paid?snapshot.target:recipient(m);
+    const name=target?.name||m.target||snapshot?.wearer||'the current avatar';
+    const paired=window.ensemble?.context();
+    if(kind==='outfit'&&((target&&!ensemble.outfitCurrent(target))||(!target&&paired)))
+      throw Error('The wearer changed. Please ask again.');
+    clear();status('');
+    const version=revision;
+    const current=()=>revision===version;
+    const progress=message=>{if(current())wardrobeProgress(message)};
+    const post=(url,body)=>gallery.request(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    let p=null,receipt='';
+    try{
+      if(paid){
+        progress(kind==='outfit'?'Creating an outfit for '+name+'…':'Creating one '+kind+'…');
+        const result=await post('/design',m.order);
+        p=result.photo;
+        receipt=result.usd==null?'Cost unconfirmed':'est. $'+result.usd.toFixed(4);
+        logMessage('Studio','Saved to Photos · '+receipt,'note');
+      }else if(m.method==='tee'){
+        progress('Preparing a black tee for '+name+'…');
+        p=(await post('/garment/tee',{color:'black'})).photo;
+      }else if(m.method==='saved'){
+        progress('Loading the outfit for '+name+'…');
+        p=gallery.find(m.photo);
+        if(!p)throw Error('That saved outfit is unavailable. Refresh your library.');
+      }else if(m.method!=='restore'||!target)throw Error('Choose a person first.');
+      if(p)gallery.photoUpdated(p);
+      if(!current())return;
+      let note;
+      if(target){
+        const result=await ensemble.applyOutfit(target,p,{current,progress});
+        note=name+'’s outfit '+(p?'changed':'restored')+(result.saved?' and saved.':'.');
+      }else if(kind==='appearance'){
+        wardrobeProgress('');
+        await preview(p);
+        return;
+      }else if(paired){
+        note='Scene saved. Return to the studio to use it.';
+      }else{
+        progress(kind==='scene'?'Loading the new scene…':'Fitting the outfit on '+name+'…');
+        if(!await studio.usePhoto(p))throw Error('The selection changed. Choose the saved design again.');
+        note=kind==='scene'?'Scene changed.':name+'’s outfit changed.';
+      }
+      if(current()){
+        if(!paid)note+=' No image charge.';
+        if(receipt)note+=' · '+receipt;
+        logMessage('Studio',note,'note');
+        wardrobeProgress(note,true);
+      }
+    }catch(e){
+      const error=(e instanceof TypeError?'Connection lost.':e.message)+(paid?' Check Photos and usage before retrying.':'');
+      if(current()){wardrobeProgress(error,true);status(error,true)}
+      else if(paid)logMessage('Studio',error,'note');
+    }
   }
   function openPair(photo){
     if(!photo||!window.ensemble?.open(photo,true))throw Error('Open the original in Photos and choose Full body.');
@@ -194,7 +265,7 @@ window.makeover=(()=>{
     return selected;
   }
   async function submit(item,spoken=false){
-    if(!item||posting||proposal!==item)throw Error('That approval is no longer current. Review the latest proposal.');
+    if(item?.kind!=='fit'||posting||proposal!==item)throw Error('That approval is no longer current. Review the latest proposal.');
     const name=$('portraitName').value.trim();
     if(item.kind==='fit'){
       if(!name)throw Error('Give this look a name.');
@@ -203,17 +274,13 @@ window.makeover=(()=>{
       if(!item.loaded||(!spoken&&!item.generated&&!$('rights').checked))throw Error('Review the portrait and confirm permission first.');
     }
     clear();item.revision=revision;posting=true;$('designGo').disabled=true;$('uploadLook').disabled=true;
-    let portrait;
     try {
-      if(item.kind==='design')portrait=await generate(item);
-      else await fit(item,name);
+      await fit(item,name);
     }catch(e){
       if(item.revision!==revision){logMessage('Studio','Earlier request ended. Check Photos and costs before retrying.','note');return}
       if(item.kind==='fit')show({...item,loaded:false});
-      if(item.kind==='design')throw Error((e instanceof TypeError?'Connection interrupted.':e.message)+' Check Photos and usage before another paid request.');
       throw e;
     }finally{posting=false;$('designGo').disabled=false;$('uploadLook').disabled=false}
-    if(portrait&&item.revision===revision)await preview(portrait);
   }
   function queue(id){
     if(!lookup(id))return false;
@@ -263,15 +330,20 @@ window.makeover=(()=>{
     status('Using '+choice.name+' · local only',true);
   }
   function control(m,snapshot){
+    // Record the proposal before a text-only turn can finish.
+    if(m.action==='review'||m.action==='which'){try{review(m)}catch(e){status(e.message,true)}return}
     run(async()=>{
-      if(['generate','fit','discard','local_apply'].includes(m.action)&&(!snapshot||proposal!==snapshot))
+      if(['fit','discard','local_apply'].includes(m.action)&&(!snapshot||proposal!==snapshot))
         throw Error('The proposal changed. Please review the latest version.');
       switch(m.action){
+        case 'dress':case 'order':await fulfill(m,snapshot);break;
+        case 'dismiss':clear();status(m.note);break;
+        case 'info':if(snapshot?.review&&proposal===snapshot)clear();status(m.note);break;
         case 'local_draft':localDraft(m.description);break;
         case 'local_apply':await applyLocal(snapshot);break;
         case 'compute':selectBackend(m.backend);status(engine(m.backend).label+' selected for expression rendering.');break;
         case 'draft':if(!draft(m.kind,m.description))status('Finish the current design first.');break;
-        case 'generate':case 'fit':await submit(snapshot,true);break;
+        case 'fit':await submit(snapshot,true);break;
         case 'discard':clear();status(m.note);break;
         case 'preview':await preview(gallery.current());break;
         case 'original':queue('avatar');break;
@@ -331,6 +403,7 @@ window.makeover=(()=>{
   let lastList='',lastJobs='',recentReady='';
   let pairedPhotos=new Set(),lastOffline=false;
   function savedCouples(rows){
+    window.personas?.savedCouples?.(rows);
     // A failed single-person fit stays in Photos for review. Once the photo
     // has a working pair it no longer needs a recovery banner on every visit.
     pairedPhotos=new Set(rows.filter(row=>row.available&&row.scene).map(row=>row.scene.photo));
@@ -387,7 +460,7 @@ window.makeover=(()=>{
       if(!text){$('designText').focus();return}
       draft($('designKind').value,text);
     };
-    for(const id of ['designKind','designText'])$(id).addEventListener('input',()=>{if(proposal?.kind==='design')clear()});
+    for(const id of ['designKind','designText'])$(id).addEventListener('input',()=>{if(proposal?.review)clear()});
     $('editDraft').onclick=()=>edit(proposal.type,proposal.description);
     $('pairPhoto').onclick=()=>run(()=>{
       if(!posting&&proposal?.kind==='fit')openPair(proposal.photo);
@@ -407,5 +480,5 @@ window.makeover=(()=>{
     if(queued===id)queued='';
     if([proposal?.photo?.id,proposal?.choice?.photo?.id,proposal?.retry?.id].includes(id))clear();
   }
-  return {init,backends,clear,draft,revoke,preview,refresh,savedCouples,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
+  return {init,backends,clear,draft,heard,wardrobeProgress,revoke,preview,refresh,savedCouples,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;wardrobeProgress('');window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
 })();
