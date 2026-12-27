@@ -6,6 +6,27 @@
     <meta name="color-scheme" content="dark" />
     <title>Avatar · Avatar studio</title>
     <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="startup.css">
+    <script defer src="startup.js"></script>
+  </head>
+  <body hidden>
+    <section id="chooser" aria-labelledby="launchTitle">
+      <div class="launchHead"><div><img src="mark.svg" width="32" height="32" alt="">Avatar</div>
+        <a id="launchDemo" href="/demo/" target="_blank" rel="noopener noreferrer">Demo</a>
+      </div>
+      <div id="launchChoose">
+        <h1 id="launchTitle">Who’s on screen?</h1>
+        <input id="launchFilter" type="search" placeholder="Find an avatar, couple or face" aria-label="Find an avatar, couple or face" autocomplete="off" hidden>
+        <div id="launchRows"></div>
+      </div>
+      <div id="launchWait" role="status">
+        <span id="launchSpinner" aria-hidden="true"></span>
+        <strong id="launchName">Finding your avatars…</strong>
+        <span id="launchStep"></span>
+      </div>
+      <button type="button" id="launchBack" hidden>Choose another</button>
+    </section>
+    <template id="studioImports">
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="avatar.css">
     <link rel="stylesheet" href="preferences.css">
@@ -21,9 +42,8 @@
     <script defer src="fullframe.js"></script>
     <link rel="stylesheet" href="personas.css">
     <script defer src="personas.js"></script>
-  </head>
-  <body hidden>
-    <main>
+    </template>
+    <main hidden>
       <header>
         <div class="brand"><img width="32" height="32" src="mark.svg" alt="" />Avatar <small class="edition" id="identity">Avatar studio</small></div>
         <div class="headtools">
@@ -179,7 +199,7 @@
             <div class="section-head"><h1>Dress Avatar</h1><button id="original" type="button">Reset look</button></div>
             <section id="appearances" aria-label="Avatar’s appearances">
               <div class="changeFace">
-                <img id="portraitIcon" src="back.jpg" alt="">
+                <img id="portraitIcon" alt="">
                 <label>Appearance<select id="facePicker" aria-label="Choose appearance"><option value="avatar">Avatar · Original</option></select></label>
                 <button type="button" id="newLook" aria-expanded="false" aria-controls="newLookPanel">＋ New look</button>
               </div>

@@ -14,7 +14,7 @@ window.fullframe=(()=>{
   fade.addColorStop(0,'#000');fade.addColorStop(.74,'#000');
   fade.addColorStop(.91,'rgba(0,0,0,.55)');fade.addColorStop(1,'transparent');
   soft.fillStyle=fade;soft.fillRect(-256,-260,512,520);
-  function close(s){s?.alpha?.close();for(const p of s?.slots||[])p.last?.close()}
+  function close(s){s?.pic?.close?.();s?.alpha?.close();for(const p of s?.slots||[])p.last?.close()}
   function check(version){
     if(version!==revision)throw Error('The scene changed. Reopen the preview.');
   }
@@ -236,18 +236,10 @@ window.fullframe=(()=>{
     g.drawImage(layer.canvas,0,0);
   }
   async function motion(profile){
-    if(profile==='avatar')return {sequence:starter,source:[128,80,256,352]};
+    if(profile==='avatar')return {sequence:starter||await window.studio.starterMotion(),source:[128,80,256,352]};
     const meta=await gallery.request('/profiles/'+profile);
     if(meta.status!=='ready')throw Error('Choose a prepared face.');
-    const r=await fetch(studioPath(meta.idle),{cache:'no-store'});
-    if(!r.ok)throw Error('The prepared face is unavailable.');
-    const data=await r.arrayBuffer(),view=new DataView(data),sequence=[];
-    for(let pos=0;pos<data.byteLength;){
-      const n=view.getUint32(pos,true);pos+=4;
-      if(!n||n>800000||n+pos>data.byteLength)throw Error('Invalid motion data.');
-      sequence.push(new Blob([new Uint8Array(data,pos,n)],{type:'image/jpeg'}));pos+=n;
-    }
-    if(!sequence.length)throw Error('Motion data is missing.');
+    const sequence=await readMotion(meta.idle);
     // Transform the source face center into the calibrated 512-pixel tile.
     const [x,y,rgt,btm]=meta.box,inv=new DOMMatrix(meta.matrix).inverse();
     const c=inv.transformPoint({x:(x+rgt)/2,y:(y+btm)/2});
@@ -290,26 +282,45 @@ window.fullframe=(()=>{
   }
   async function open(photo,slots,animated){
     const version=++revision;
-    const pic=await image('/library/'+photo.id+'/image');
+    // Reuse only this account's exact selected photo, including an in-flight
+    // editor load. A later editor selection must not change the active frame.
+    const path='/library/'+photo.id+'/image',editor=document.getElementById('fullImage');
+    const url=editor&&new URL(studioPath(path),document.baseURI).href;
+    const reuse=editor&&editor.src===url;
+    const source=reuse?editor.decode().then(()=>editor):image(path);
+    // Share compressed frames only within this open. Each listener still owns
+    // its own bitmap, idle offset and playback clock.
+    const requests=new Map();
+    const motions=slots.map(({profile})=>{
+      if(!profile)return null;
+      if(!requests.has(profile))requests.set(profile,motion(profile));
+      return requests.get(profile);
+    });
+    const [original,...sequences]=await Promise.all([source,...motions]);
     check(version);
-    const rect=fit(pic,slots),people=slots.map(p=>bounds(p,rect));
+    if(reuse&&(original.src!==url||original.currentSrc!==url))
+      throw Error('The photo changed. Choose the scene again.');
+    const rect=fit(original,slots),people=slots.map(p=>bounds(p,rect));
     if(people.length===2){
       const [a,b]=people;
       if(Math.min(a.x+a.w,b.x+b.w)>Math.max(a.x,b.x)&&Math.min(a.y+a.h,b.y+b.h)>Math.max(a.y,b.y))
         throw Error('The face boxes overlap. Move the boxes or try a different photo.');
     }
-    const g=surface();
-    g.fillStyle='#101614';g.fillRect(0,0,W,H);
-    g.drawImage(pic,rect.x,rect.y,rect.w,rect.h);
-    const alpha=slots.some(s=>s.tint||s.wardrobe)?await silhouette(photo.id):null;
     const ready=[];
+    let pic,alpha;
     try {
+      pic=reuse?await createImageBitmap(original):original;
+      check(version);
+      const g=surface();
+      g.fillStyle='#101614';g.fillRect(0,0,W,H);
+      g.drawImage(pic,rect.x,rect.y,rect.w,rect.h);
+      if(slots.some(s=>s.tint||s.wardrobe))alpha=await silhouette(photo.id);
+      check(version);
       for(const [i,p] of slots.entries()){
         await clothing(g,pic,rect,people,i,p,alpha);
         check(version);
-        if(!p.profile)continue;
-        const data=await motion(p.profile);
-        check(version);
+        const data=sequences[i];
+        if(!data)continue;
         const offset=i*27%data.sequence.length;
         const last=await createImageBitmap(data.sequence[offset]);
         ready.push({...data,last,index:offset,offset,rect:people[i]});
@@ -318,7 +329,7 @@ window.fullframe=(()=>{
       close(current);
       current={still:g.canvas,slots:ready,animated,photo:photo.id,pic,rect,people,alpha};
       voice=null;paint(null,false);
-    }catch(e){close({slots:ready,alpha});throw e}
+    }catch(e){close({slots:ready,alpha,pic});throw e}
   }
   // Build one replacement in a separate buffer. Audio, current mouth frame
   // and both prepared idle sequences stay live while the outfit is loading.
@@ -358,7 +369,7 @@ window.fullframe=(()=>{
     }
     const pic=await image('/library/'+photo.id+'/image');
     verify();
-    if(pic.naturalWidth!==state.pic.naturalWidth||pic.naturalHeight!==state.pic.naturalHeight)
+    if(pic.naturalWidth!==(state.pic.naturalWidth??state.pic.width)||pic.naturalHeight!==(state.pic.naturalHeight??state.pic.height))
       throw Error('The edited photo must match the original framing.');
     const g=surface();
     g.fillStyle='#101614';g.fillRect(0,0,W,H);
@@ -377,6 +388,7 @@ window.fullframe=(()=>{
       // mouth and both idle decoders. The next paint sees the new still.
       ++revision;
       state.alpha?.close();
+      state.pic.close?.();
       Object.assign(state,{still:g.canvas,pic,photo:photo.id,alpha:null});
       return pic;
     };

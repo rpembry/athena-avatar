@@ -71,3 +71,5 @@
 !/orders.py
 !/styling.py
 !/tailoring.py
+!/static/startup.css
+!/static/startup.js

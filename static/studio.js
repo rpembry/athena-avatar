@@ -57,8 +57,7 @@ const statusText = {
   stopping: 'Stopping',
   offline: 'Disconnected',
 };
-const clothes = [],
-  buttons = [];
+const buttons = [];
 // Microphone retries never become design messages or completed chat turns.
 let retryTimer, lastRetry = -Infinity;
 function clearRetry(){
@@ -161,6 +160,7 @@ function refreshInput() {
     !['idle', 'speaking', 'waiting'].includes(phase);
 }
 function panel(name) {
+  const changed=tab!==name;
   if (demoMode && name === 'photos') return;
   tab = name;
   $('ward').setAttribute('aria-pressed', name === 'ward');
@@ -169,7 +169,7 @@ function panel(name) {
   $('thread').hidden = name !== 'chat';
   $('photos').hidden=name!=='photos';
   $('photosTab').setAttribute('aria-pressed', name==='photos');
-  if(!demoMode && (name==='photos'||name==='ward'))window.gallery?.review();
+  if(changed && !demoMode && (name==='photos'||name==='ward'))window.gallery?.review();
   $('history').scrollTop = $('history').scrollHeight;
 }
 $('photosTab').onclick=()=>panel('photos');
@@ -179,18 +179,10 @@ function choose(idx) {
   selected = idx;
   window.studio?.role?.(idx);
   buttons.forEach((b, j) => b.setAttribute('aria-pressed', j === idx));
-  clothes.forEach((img, j) => img.classList.toggle('on', j === idx));
+
 }
 for (const [i, [key, name, desc, file, pos]] of looks.entries()) {
-  const url = file + '.png';
-  if (i) {
-    const img = new Image();
-    img.src = studioPath(url);
-    img.alt = '';
-    img.className = 'outfit';
-    $('garments').appendChild(img);
-    clothes[i] = img;
-  }
+  const url = '/swatch/'+file;
   const b = document.createElement('button');
   b.className = 'look';
   b.innerHTML =
@@ -237,41 +229,87 @@ function image(url) {
   img.src = studioPath(url);
   return img.decode().then(() => img);
 }
-async function load() {
-  base = await image('back.jpg');
-  pen.drawImage(base, 0, 0);
-  // Store compressed idle frames. Decode only the ones being shown.
-  await Promise.all(clothes.filter(Boolean).map((img) => img.decode()));
-  async function motion(i){
-    const data=await (await fetch(studioPath('gestures/'+i+'.bin'))).arrayBuffer();
-    const view=new DataView(data), frames=[];
-    for(let pos=0;pos<data.byteLength;){
-      const n=view.getUint32(pos,true);
-      pos+=4;
-      if(!n || pos+n>data.byteLength) throw Error('Incomplete gesture');
-      frames.push(new Blob([new Uint8Array(data,pos,n)],{type:'image/jpeg'}));
-      pos+=n;
-    }
-    return frames;
-  }
-  const first=await motion(0);
-  const saved=poses=Array(6).fill(first);
-  // An idle sequence can be reused while the other expressions arrive.
-  resting = await createImageBitmap(poses[0][0]);
-  await startWorld();
-  paint(0,resting);
-  loaded = true;
-  window.personas?.initialDone();
-  if (online) state('idle');
-  requestAnimationFrame(tick);
-  for(const i of [2,4,1,3,5]){
-    try{
-      const frames=await motion(i);
-      while(poses===saved && gesture===i)await new Promise(r=>setTimeout(r,180));
-      saved[i]=frames;
-    } catch { /* The first idle sequence is available offline. */ }
-  }
+// Motion files are length-prefixed JPEG sequences. The first complete
+// frames can play while later frames are still crossing a slow connection.
+function readMotion(path,{stream=true,signal}={}){
+  return new Promise((resolve,reject)=>{
+    const frames=[];
+    (async()=>{
+      const response=await fetch(studioPath(path),{cache:'no-store',signal});
+      if(!response.ok)throw Error('Motion unavailable');
+      let tail=new Uint8Array();
+      function append(chunk){
+        let bytes=chunk;
+        if(tail.length){
+          bytes=new Uint8Array(tail.length+chunk.length);
+          bytes.set(tail);bytes.set(chunk,tail.length);
+        }
+        const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+        let i=0;
+        while(i+4<=bytes.length){
+          const n=view.getUint32(i,true);
+          if(!n||n>800000)throw Error('Invalid frame');
+          if(i+4+n>bytes.length)break;
+          frames.push(new Blob([bytes.subarray(i+4,i+4+n)],{type:'image/jpeg'}));
+          i+=4+n;
+        }
+        tail=bytes.slice(i);
+        if(stream&&frames.length>=8)resolve(frames);
+      }
+      if(response.body?.getReader){
+        const reader=response.body.getReader();
+        try{
+          for(;;){
+            const {done,value}=await reader.read();
+            if(done)break;
+            append(value);
+          }
+        }catch(e){await reader.cancel().catch(()=>{});throw e}
+      }else append(new Uint8Array(await response.arrayBuffer()));
+      if(!frames.length||tail.length)throw Error('Incomplete motion');
+      resolve(frames);
+    })().catch(reject);
+  });
 }
+
+let starterTask,extras;
+function starterMotion(){
+  if(!starterTask)starterTask=readMotion('gestures/0.bin').catch(e=>{starterTask=null;throw e});
+  return starterTask;
+}
+function stopExtraMotion(){
+  extras?.abort();extras=null;
+}
+function requestGesture(i){
+  if(!i||!poses.length||poses[i]!==poses[0]||extras||!window.studio?.usesStarter())return;
+  const owner=poses,controller=extras=new AbortController();
+  readMotion('gestures/'+i+'.bin',{stream:false,signal:controller.signal}).then(frames=>{
+    if(!controller.signal.aborted)owner[i]=frames;
+  }).catch(()=>{}).finally(()=>{if(extras===controller)extras=null});
+}
+let readySignal;
+window.openStudio=async function(key,progress){
+  const connected=new Promise(resolve=>{readySignal=resolve});
+  connect();
+  await startWorld(key,progress);
+  if(!online){
+    progress('Connecting to the studio');
+    let timeout;
+    try{
+      await Promise.race([connected,new Promise((_,reject)=>{timeout=setTimeout(reject,30000)})]);
+    }finally{clearTimeout(timeout)}
+  }
+  if(!online)throw Error('Disconnected');
+  loaded=true;
+  window.personas?.initialDone();
+  state('idle');
+  if(key.startsWith('couple:')){
+    progress('Preparing the photo and both speakers');
+    await window.personas.launchPair(key);
+  }
+  if(resting)paint(0,resting);
+  requestAnimationFrame(tick);
+};
 const tile=document.createElement('canvas'),edge=document.createElement('canvas');
 tile.width=tile.height=edge.width=edge.height=512;
 const face=tile.getContext('2d'),mask=edge.getContext('2d');
@@ -295,11 +333,18 @@ function paint(idx,bitmap){
 function nextGesture(){
   let candidates=phase==='listening'?[2,3,0,3,1]:phase==='waiting'?[4,5]:[0,1,2,0,1];
   candidates=candidates.filter(k=>k!==gesture);
-  gesture=candidates[Math.floor(Math.random()*candidates.length)];
+  const wanted=candidates[Math.floor(Math.random()*candidates.length)];
+  if(call||turn||phase==='listening')requestGesture(wanted);
+  gesture=wanted;
   idleFrame=0;
 }
 async function breathe(now){
-  if(decoding || now-lastDraw<39 || !poses.length) return;
+  if(document.hidden||decoding||now-lastDraw<39)return;
+  if(window.fullframe.paint(null,false)){
+    lastDraw=now;
+    return;
+  }
+  if(!poses.length)return;
   decoding=true;
   const epoch=idleEpoch;
   lastDraw=now-Math.min(15,Math.max(0,now-lastDraw-40));
@@ -573,6 +618,7 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.type === 'ready') {
       online = true;
+      readySignal?.();readySignal=null;
       totals(m.totals);
       if (loaded) { state('idle'); if (!demoMode) window.gallery?.review(); }
       return;
@@ -640,7 +686,7 @@ function connect() {
     }
     if (m.type === 'transcript') turn.text = m.text;
     if (m.type === 'error') {
-      window.makeover?.clearQueue();
+      window.makeover?.voiceDisconnected();
       releaseMic();
       clearPlayback();
       answer.textContent = 'Reply interrupted';
@@ -656,8 +702,7 @@ function connect() {
   };
   ws.onclose = () => {
     if (socket !== ws) return;
-    window.makeover?.clearQueue();
-    window.makeover?.clear?.();
+    window.makeover?.voiceDisconnected();
     const wasOnline = online;
     online = false;
     nextAction = null;
@@ -1002,8 +1047,3 @@ if (localOnly) {
 }
 document.body.hidden = document.hidden;
 state('connecting');
-// The compositor and account controls are separate deferred scripts.
-document.addEventListener('DOMContentLoaded', () => {
-  connect();
-  load().catch(() => {window.personas?.initialDone();alertUser('The avatar assets did not finish loading. Reload this page.')});
-}, { once: true });

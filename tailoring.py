@@ -348,7 +348,7 @@ def preserve(response, scene, slot, details, pic, field, dims):
     return register(scene, slot, details, png)
 
 
-async def create(anchor, details):
+async def create(anchor, details, *, progress=None):
     import atelier
 
     if not accounts.current().paid or accounts.current().demo:
@@ -376,7 +376,11 @@ async def create(anchor, details):
 
     record("pending")
     try:
+        if progress is not None:
+            progress.set("generating")
         response, req = await atelier._send("edits", payload, key)
+        if progress is not None:
+            progress.set("applying")
         usage = atelier._read_usage(response.get("usage"))
         if response.get("model", atelier.MODEL) == atelier.MODEL:
             usd = atelier.estimate(usage)

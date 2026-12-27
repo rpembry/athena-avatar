@@ -227,7 +227,11 @@
       }));
       speakers.querySelector('p').textContent='Try “Give '+people[0].name+' a black tee.”';
     }
-    if(loaded)rememberPair(pair);
+    if(loaded){
+      rememberPair(pair);
+      const currentKey=activeKey();
+      if(currentKey!=='scene')window.studioStart.remember(currentKey);
+    }
   }
   async function use(key,restore=false){
     const raw=key.startsWith('face:');
@@ -282,7 +286,7 @@
       if((pair?'couple:'+p.id:p.id)===activeKey())row.className='av-current';
       const image=element('img');
       image.alt='';image.loading='lazy';
-      if(src)image.src=studioPath(src);else image.hidden=true;
+      if(src)gallery.deferImage(image,src);else image.hidden=true;
       const info=element('div');
       info.append(element('strong',p.name),element('small',caption));
       const actions=element('div',undefined,'av-actions');
@@ -325,6 +329,7 @@
         if(activeKey()!==p.id&&eligible.has(p.id))button('use','Use',()=>use(p.id));
       }
     }
+    gallery.forgetImages(list);
     list.replaceChildren(...rows.length?rows:[element('p','No matching avatars.')]);
   }
   function clearShare(){
@@ -438,19 +443,15 @@
       if(!data)picker.disabled=true;
     }
   }
-  async function restore(){
-    let saved,appearance;
-    try{saved=studioPrefs.getItem(prefs);appearance=studioPrefs.getItem('avatar.lastAppearance')}catch{}
-    if(!data)return false;
-    if(!saved){
-      // The original look picker restores Avatar's own looks. A prepared
-      // guest can also be selected directly from this account's menu.
-      const guest=gallery.readyFaces().find(f=>f.id===appearance&&f.character!=='avatar');
-      return guest?gallery.activate(guest,true):false;
-    }
-    if(!available().some(p=>p.id===saved)){remember('main');return false}
-    try{return await use(saved,true)}
-    catch(e){warn(e);return false}
+  async function launchPair(key){
+    const row=couples.find(p=>'couple:'+p.id===key&&p.available&&p.scene?.confirm);
+    if(!row)throw Error('This couple is unavailable.');
+    await window.ensemble.couple(row,true,true);
+    if(window.ensemble.activeCouple()!==row.id)throw Error('The scene could not load.');
+    gallery.showPortrait(false);
+  }
+  async function restore(key){
+    if(!data||!await use(key,true))throw Error('The selected avatar is unavailable.');
   }
   async function run(task){
     if(saving)return;
@@ -568,18 +569,6 @@
     if(!initializing)return;
     initializing=false;
     finishStudio();
-    let saved;
-    try{
-      if(performance.getEntriesByType('navigation')[0]?.type==='reload')
-        saved=sessionStorage.getItem(studioScope+'.avatar.activeCouple');
-    }catch{}
-    rememberPair(null);
-    const row=saved&&couples.find(p=>p.id===saved&&p.available&&p.scene?.confirm);
-    // The studio sets its ready state immediately after this callback.
-    if(loaded&&row)queueMicrotask(async()=>{
-      if(!online||phase!=='idle'||turn||mic||call||pending.size)return;
-      try{await window.ensemble.couple(row,true)}catch(e){warn(e)}
-    });
   }
-  window.personas={active,current,available,refresh,restore,clearChat,voiceLabel,syncPicker,savedCouples,loading,isLoading,initialDone};
+  window.personas={active,current,available,refresh,restore,clearChat,voiceLabel,syncPicker,savedCouples,loading,isLoading,initialDone,launchPair};
 })();

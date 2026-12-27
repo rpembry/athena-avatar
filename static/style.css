@@ -209,7 +209,7 @@ summary svg {
   position: relative;
   aspect-ratio: 16/9;
   overflow: hidden;
-  background: #202522 url('back.jpg') center/cover;
+  background: #202522;
   isolation: isolate;
   border-radius: 19px;
 }

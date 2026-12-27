@@ -44,8 +44,28 @@
 #computeNote {font-size:12px;color:#c4decf}
 
 #wardrobeProgress:not([hidden]) {
-  display:flex;align-items:center;gap:12px;padding:10px 14px;margin:0 0 10px;
-  color:#def7e7;background:#1c3028;border:1px solid #416850;border-radius:12px;
-  font:500 14px/1.45 system-ui;overflow-wrap:anywhere
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 10px;
+  padding:10px 14px;margin:0 0 10px;overflow-wrap:anywhere;
+  color:#effdf5;background:#173329;border:1px solid #60987b;border-radius:12px;
+  font:500 14px/1.4 system-ui;box-shadow:0 5px 18px #0002
 }
-#wardrobeProgress progress {width:clamp(50px,12vw,104px);height:8px;accent-color:var(--mint);flex-shrink:0}
+#wardrobeProgress strong {grid-area:1/1;color:#adf5cc;font-size:15px}
+#wardrobeProgress span {grid-area:2/1}
+#wardrobeProgress time {grid-area:1/2;font-variant-numeric:tabular-nums;color:#b4f1ce}
+#wardrobeProgress progress {grid-area:3/1/4/-1;width:100%;height:8px;accent-color:#80e4ae;margin-top:3px}
+#wardrobeProgress button {grid-area:1/2/3/3;align-self:center;font:24px/1 system-ui;color:inherit;background:none;
+  border:0;border-radius:9px;cursor:pointer;width:44px;height:44px;margin-right:-7px}
+#wardrobeProgress button:hover {background:#ffffff12}
+#wardrobeProgress[data-state="busy"] span,#wardrobeProgress[data-state="waiting"] span {grid-column:1/-1}
+#wardrobeProgress[data-state="waiting"] {background:#28291e;border-color:#807340}
+#wardrobeProgress[data-state="waiting"] strong {color:#f8d994}
+#wardrobeProgress[data-state="error"] {background:#41251f;border-color:#db8d73}
+#wardrobeProgress[data-state="error"] strong {color:#ffbda9}
+.designDock {position:relative}
+.designDock>i {position:absolute;top:38px;width:1px;height:1px;pointer-events:none}
+.designDock:has(>[hidden]) {display:none}
+.designDock.floating {min-height:80px}
+.designDock.floating #wardrobeProgress:not([hidden]) {
+  position:fixed;z-index:55;inset:max(10px,env(safe-area-inset-top)) 0 auto;
+  margin:auto;width:min(94vw,540px);max-height:42dvh;overflow-y:auto;box-shadow:0 5px 30px #0007
+}

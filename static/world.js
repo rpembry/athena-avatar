@@ -1,5 +1,5 @@
 'use strict';
-async function startWorld(){
+async function startWorld(key,progress){
   const W=1920,H=1080;
   function layer(){const c=document.createElement('canvas'); c.width=W;c.height=H;return c.getContext('2d')}
   const sky=layer(),body=layer(),cut=layer(),garment=layer(),jewels=layer();
@@ -17,13 +17,39 @@ async function startWorld(){
     if(shelf.size>24)shelf.delete(shelf.keys().next().value);
     return entry;
   }
-  window.fullframe.starter(poses[0]);
+
   const avatar={id:'avatar',character:'avatar',name:'Avatar',poses,resting,base,matrix:m,scale:new DOMMatrix()};
   let who=avatar,customScene=null,customFit=null,style={hat:'none',necklace:'none',scene:'window',color:'default',weather:demoMode?'clear':'live',time_of_day:'auto'},weatherData=null,refreshId=0;
   let nextUpload=null,toastTimer,selectedPhoto='',busy=false,reportPending=true;
   function notice(msg){clearTimeout(toastTimer);$('toast').textContent=msg;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5000)}
-  const [pendant,hats,clothMask,maskA]=await Promise.all(['necklace.png','hats.png','neck.png','/matte/base/back'].map(asset));
-  avatar.mask=maskA;
+  let pendant,hats,clothMask,soloReady=false,soloTask,weatherTimer;
+  const usesStarter=()=>who===avatar&&!!avatar.base&&!window.ensemble?.context();
+  async function starterFace(){
+    if(!avatar.base){
+      const [picture,maskA,first]=await Promise.all([asset('back.jpg'),asset('/matte/base/back'),starterMotion()]);
+      const still=await createImageBitmap(first[0]);
+      Object.assign(avatar,{base:picture,mask:maskA,poses:Array(6).fill(first),resting:still});
+    }
+    return avatar;
+  }
+  function scenery(){
+    if(!soloTask)soloTask=outdoors().then(()=>{
+      if(!demoMode&&!weatherTimer){
+        weather();
+        weatherTimer=setInterval(()=>{if(!document.hidden&&!inScene())weather()},600000);
+      }
+    }).catch(e=>{soloTask=null;throw e});
+    return soloTask;
+  }
+  async function resumeSolo(){
+    if(soloReady||busy||inScene()||!loaded)return;
+    const release=window.personas?.loading('Avatar');
+    try{
+      if(!await activate(avatar,true))throw Error();
+      window.gallery?.showPortrait();
+    }catch{window.studioStart.restart()}
+    finally{release?.()}
+  }
   function cover(p,img){const s=Math.max(W/img.width,H/img.height);const w=img.width*s,h=img.height*s;p.drawImage(img,(W-w)/2,(H-h)/2,w,h)}
   const effects=makeWeatherEffects(W,H);
   let viewState=null;
@@ -112,12 +138,19 @@ async function startWorld(){
     p.save();p.translate(945,207);p.rotate(angle);p.shadowColor='#1c0f09a1';p.shadowBlur=13;p.shadowOffsetY=9;p.drawImage(hats,sx,sy,width,height,dx,dy,dw,dh);p.restore();
   }
   async function wardrobe(){
+    if(!who.base)return;
     const id=++refreshId;
+    await Promise.all([
+      style.necklace==='pendant'&&!pendant?asset('necklace.png').then(img=>pendant=img):null,
+      style.hat!=='none'&&!hats?asset('hats.png').then(img=>hats=img):null,
+      (customFit||selected||style.color!=='default')&&!clothMask?asset('neck.png').then(img=>clothMask=img):null
+    ]);
+    if(id!==refreshId)return;
     const flat=customFit?.garment==='flat';
     let shirt,opacity;
     if(customFit||selected){
       [shirt,opacity]=await Promise.all([
-        customFit?asset(customFit.url):clothes[selected],
+        customFit?asset(customFit.url):asset(looks[selected][3]+'.png'),
         flat?null:asset(customFit?'/matte/outfit/'+customFit.id:'/matte/base/'+looks[selected][3])
       ]);
       if(id!==refreshId)return;
@@ -180,6 +213,7 @@ async function startWorld(){
   }
   function paint(tile){
     if(window.fullframe.paint(tile,!!turn && turn.start!==null && phase==='speaking'))return;
+    if(!soloReady){pen.clearRect(0,0,W,H);return}
     pen.drawImage(sky.canvas,0,0);precipitation();
     const ctx=tile.getContext('2d');
     ctx.globalCompositeOperation='destination-in';ctx.drawImage(cut.canvas,0,0);
@@ -203,7 +237,7 @@ async function startWorld(){
     }
     ++idleEpoch;
     gesture=idleFrame=0;
-    who.resting.close();
+    who.resting?.close();
     who=avatar;poses=who.poses;resting=who.resting;
     $('identity').textContent='Avatar studio';
     document.querySelector('#closet h1').textContent='Dress Avatar';
@@ -212,25 +246,26 @@ async function startWorld(){
     nextWardrobeChoice();
     customFit=null;selected=0;
     style.color='default';$('color').value='#20465c';highlightFits();
-    wardrobe().then(()=>paint(0,resting)).catch(()=>notice('Reload to restore the original look.'));
+    soloReady=false;
+    pen.clearRect(0,0,W,H);
+    if(!inScene())void resumeSolo();
   }
   async function activate(p,restore=false,persona=null){
     const revision=faceRevision;
     const same=(who.character||who.id)===(p.character||p.id);
     const available=()=>!turn && (restore&&!loaded || phase==='idle' && (!call||same) || same&&phase==='listening'&&call&&!heard);
-    if(p.id===who.id&&!persona)return true;
+    if(soloReady&&p.id===who.id&&!persona)return true;
     if(!available()||busy){notice('Wait until the end of this turn. End the call to change personalities.');return false}
     busy=true;
     try{
-      let face=avatar;
-      if(p.id!=='avatar'){
-        const [photo,alpha,resp]=await Promise.all([asset(p.base),asset('/matte/portrait/'+p.id),fetch(studioPath(p.idle))]);
-        if(!resp.ok)throw Error('Could not load the idle motion.');
-        const data=await resp.arrayBuffer(),v=new DataView(data),seq=[];
-        for(let i=0;i<data.byteLength;){let n=v.getUint32(i,true);i+=4;if(!n||n+i>data.byteLength)throw Error('Invalid idle packet.');seq.push(new Blob([new Uint8Array(data,i,n)],{type:'image/jpeg'}));i+=n}
+      stopExtraMotion();
+      const loadFace=async()=>{
+        if(p.id==='avatar')return starterFace();
+        const [photo,alpha,seq]=await Promise.all([asset(p.base),asset('/matte/portrait/'+p.id),readMotion(p.idle)]);
         const transform=new DOMMatrix(p.matrix);
-        face={...p,base:photo,mask:alpha,scale:m.multiply(transform.inverse()),poses:Array(6).fill(seq),resting:await createImageBitmap(seq[0])};
-      }
+        return {...p,base:photo,mask:alpha,scale:m.multiply(transform.inverse()),poses:Array(6).fill(seq),resting:await createImageBitmap(seq[0])};
+      };
+      const [face]=await Promise.all([loadFace(),scenery()]);
       if(revision!==faceRevision || (p.id!=='avatar'&&!window.gallery.hasFace(p.id)) || !available()){if(face!==avatar)face.resting.close();notice('A new turn started. Try the look again between replies.');return false}
       if(!same && online && !restore && !persona)interrupt(null,true);
       avatarKey=persona?.id||'main';
@@ -242,7 +277,7 @@ async function startWorld(){
       document.title='Avatar · Avatar studio';
       nextWardrobeChoice();customFit=null;selected=0;style.color='default';$('color').value='#20465c';highlightFits();
       if(avatarKey==='main')try{studioPrefs.setItem('avatar.lastAppearance',who.id)}catch{}
-      await wardrobe();await restoreFit();if(!restore)notice('Active face · '+who.name);return true;
+      await wardrobe();await restoreFit();soloReady=true;if(!restore)notice('Active face · '+who.name);return true;
     }catch(e){notice('Could not load the portrait. Try it again.');return false}finally{busy=false}
   }
   // Photos owns the data. Wardrobe and Scene are views of the same stable records.
@@ -284,7 +319,7 @@ async function startWorld(){
       let b=nodes.get(p.id);
       if(!b){
         b=document.createElement('button');b.type='button';b.dataset.fit=p.id;b.className='savedFit';
-        const art=document.createElement('img');art.loading='lazy';art.decoding='async';art.alt='';art.src=studioPath(p.url);
+        const art=document.createElement('img');art.loading='lazy';art.decoding='async';art.alt='';gallery.deferImage(art,p.url);
         const label=document.createElement('span');
         const tick=document.createElement('i');tick.setAttribute('aria-hidden','true');tick.textContent='✓';
         const crop=document.createElement('div');crop.className='fabricCrop';
@@ -304,6 +339,8 @@ async function startWorld(){
       b.setAttribute('aria-label','Wear '+shortName(p)+' from '+p.folder);
       rows.push(b);
     }
+    const keep=new Set(rows);
+    for(const node of nodes.values())if(!keep.has(node))gallery.forgetImages(node);
     fitList.replaceChildren(...rows);highlightFits();
     $('fitEmpty').hidden=!!rows.length;
     if(keepFocus)nodes.get(keepFocus)?.focus({preventScroll:true});
@@ -430,7 +467,7 @@ async function startWorld(){
   }
   window.studio={
     settings:()=>window.preferences.settings,
-    activate,usePhoto,paint,notice,catalog,revoke,
+    activate,usePhoto,paint,notice,catalog,revoke,starterMotion,usesStarter,resumeSolo,
     cancelChanges(){nextWardrobeChoice();++sceneChoice},
     select(id){selectedPhoto=id;nextUpload=null;if(socket?.readyState===1)socket.send(JSON.stringify({type:'selection',id}))},
     uploaded(p,fit){
@@ -470,16 +507,19 @@ async function startWorld(){
   $('natural').onclick=()=>update({color:'default'});
   $('original').onclick=()=>update({role:'everyday',scene:'window',hat:'none',necklace:'none',color:'default'});
   if (demoMode) {
-    await Promise.all([outdoors(),wardrobe()]);
+    progress('Preparing the demo');
+    if(!await activate(avatar,true))throw Error('Demo unavailable.');
     return;
   }
   window.makeover.init();
   window.addEventListener('avatar-settings',()=>window.gallery?.review());
-  await Promise.all([window.preferences.init(),outdoors(),wardrobe()]);
-  await window.gallery.init();
-  if(!await window.personas?.restore()&&!await window.makeover.restore())await restoreFit();
+  progress('Checking your selection');
+  await Promise.all([window.preferences.init(),window.gallery.init()]);
+  if(!key.startsWith('couple:')){
+    progress('Preparing the portrait and voice');
+    await window.personas.restore(key);
+  }
   setInterval(()=>{if(!document.hidden && tab==='ward')window.gallery.review()},45000);
-  weather();setInterval(()=>weather(),600000);
 }
 
 // The photo is already on the canvas. Call backdrop once per change, then

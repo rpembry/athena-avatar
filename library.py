@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 import accounts
 import catalog
 from aiohttp import web
-from PIL import Image
+from PIL import Image, ImageOps
 
 MAX_DATA = 12 * 1024 * 1024
 MAX_PATCH = 64 * 1024
@@ -292,6 +292,28 @@ def _photo(photo_id, *, owned=False):
         return metadata, found[0]
 
 
+def thumbnail(raw):
+    """Build a small metadata-free card image. Never persist a second copy."""
+    try:
+        with Image.open(io.BytesIO(raw), formats=list(MIME)) as source:
+            if source.width * source.height > 50_000_000:
+                raise MissingPhoto("The thumbnail is unavailable.")
+            source.thumbnail((160, 160), Image.Resampling.LANCZOS)
+            pixels = ImageOps.exif_transpose(source).convert("RGBA")
+            card = Image.new("RGB", pixels.size, "#bec9c5")
+            card.paste(pixels, mask=pixels.getchannel("A"))
+            buf = io.BytesIO()
+            card.save(buf, format="JPEG", quality=82)
+            return buf.getvalue()
+    except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
+        raise MissingPhoto("The thumbnail is unavailable.") from exc
+
+
+def _photo_thumbnail(photo_id):
+    # Use the full image's live account, visibility and delivery checks.
+    return thumbnail(original(photo_id))
+
+
 def original(photo_id):
     """Return the exact bytes supplied on upload."""
     return _photo(photo_id)[1]
@@ -362,6 +384,7 @@ def install(app, host):
     """Register before any catch-all static route. Host includes the port."""
     origin = "http://" + host
     slots = asyncio.Semaphore(2)
+    thumbnail_slots = asyncio.Semaphore(2)
 
     async def handle(request):
         site = request.headers.get("Sec-Fetch-Site")
@@ -395,6 +418,12 @@ def install(app, host):
                 data = await asyncio.to_thread(update, photo_id, patch)
                 return web.json_response(data, headers=HEADERS)
             if photo_id:
+                if request.path.endswith("/thumb.jpg"):
+                    async with thumbnail_slots:
+                        raw = await asyncio.to_thread(_photo_thumbnail, photo_id)
+                    return web.Response(
+                        body=raw, content_type="image/jpeg", headers=HEADERS
+                    )
                 metadata, raw = await asyncio.to_thread(_photo, photo_id)
                 return web.Response(
                     body=raw, content_type=metadata["mime"], headers=HEADERS
@@ -419,5 +448,6 @@ def install(app, host):
 
     app.router.add_get("/library", handle)
     app.router.add_post("/library", handle)
+    app.router.add_get("/library/{id}/thumb.jpg", handle)
     app.router.add_get("/library/{id}/image", handle)
     app.router.add_patch("/library/{id}", handle)

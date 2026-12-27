@@ -635,6 +635,7 @@ def install(app, host):
     tasks = {}
     lock = asyncio.Lock()
     compute_lock = asyncio.Lock()
+    thumbnail_slots = asyncio.Semaphore(2)
     closing = asyncio.Event()
 
     def start(folder, state, *, resume=False, budget=None):
@@ -920,6 +921,21 @@ def install(app, host):
         except (KeyError, TypeError, ValueError, OSError):
             raise web.HTTPNotFound()
 
+    def portrait_card(key):
+        # data_dir checks the account, hidden status and completed fit.
+        return library.thumbnail((data_dir(key) / "rest.jpg").read_bytes())
+
+    async def thumbnail(req):
+        check(req)
+        try:
+            async with thumbnail_slots:
+                raw = await asyncio.to_thread(portrait_card, req.match_info["id"])
+        except (ValueError, OSError):
+            raise web.HTTPNotFound(headers=library.HEADERS) from None
+        return web.Response(
+            body=raw, content_type="image/jpeg", headers=library.HEADERS
+        )
+
     async def asset(req):
         check(req)
         filename = req.match_info["file"]
@@ -944,4 +960,5 @@ def install(app, host):
     app.router.add_post(route + "/cancel", cancel)
     app.router.add_post(route + "/retry", upload)
     app.router.add_get(route, metadata)
+    app.router.add_get(route + "/thumb.jpg", thumbnail)
     app.router.add_get(route + "/{file}", asset)

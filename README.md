@@ -21,7 +21,7 @@ The complete interface lives in `static/`. The full server accepts requests only
 1. Start with a dedicated Python 3.12 environment. Install the GPU build of PyTorch appropriate to your device, then the additional packages in `requirements-neural.txt`. Provision the asset pack described in the contract.
 2. Copy `config.example.json` outside the checkout. Set `AVATAR_CONFIG` to its absolute path. Unset optional paths should be omitted. Use `work_dir` to select an external model directory. Use `weather_zip` only if you want local weather. Entering a ZIP sends that location to weather services.
 3. Enable only the providers you intend to use. For OpenAI, provide `OPENAI_API_KEY` through the runtime environment or reference a separate access-restricted dotenv file through `credentials_file`. Keep credentials outside Git. Set the optional Codex executable and catalog paths for the installed CLI. A compatible local model server can be enabled through `worker_url`. Keep it on a trusted network.
-4. Set up the [gateway and private grants](GATEWAY.md), install the dependencies and licensed assets, then run `python server.py`. Open the authenticated gateway URL. Use a recent browser with microphone permission. Try Preview with your own configured sample before starting a paid call. If weights or media are unavailable, use the standalone library preview.
+4. Set up the [gateway and private grants](GATEWAY.md), install the dependencies and licensed assets, then run `python server.py`. Open the authenticated gateway URL. Use a recent browser with microphone permission. Choose an avatar in **On screen**, wait for it to load and try **Preview** with your configured sample before starting a paid call. If weights or media are unavailable, use the standalone library preview.
 
 ### Operation and privacy
 
@@ -72,9 +72,13 @@ Choose **My avatars → New couple**. Name the couple, select or upload a privat
 
 ### Switch avatars and dress one speaker
 
+On a fresh visit, choose an avatar, prepared face or saved couple from **Who’s on screen?**. In the studio, use **On screen** to switch. The studio loads the list first and prepares the media for your selection. A couple uses both assigned faces. Wait for the selected scene to be ready before speaking or playing the preview. Reloading the same tab can reopen a selection that you still have permission to use.
+
 Use **On screen** below the video to switch between saved avatars, couples and prepared faces. Finish the current turn and end an active call before switching. The loading indicator names the selection while it opens. A prepared face changes the main avatar's appearance. Choose a saved avatar to load its own voice and personality.
 
-For a couple, name the person who should wear the item. Try “Put a denim jacket on Alex with brass buttons and a green collar.” If the wearer is unclear, answer with one name. The wardrobe status shows progress as the studio prepares, fits and saves the change.
+For a couple, name the person who should wear the item. Try “Put a denim jacket on Alex with brass buttons and a green collar.” If the wearer is unclear, answer with one name.
+
+Follow the wardrobe status after you confirm a new design. It shows the current step and elapsed time as the studio prepares the request, generates the image and applies the change. If the connection drops, check Photos and usage before retrying. The temporary status cannot tell you whether a provider charged for an interrupted edit.
 
 ### Editing a saved couple photo
 

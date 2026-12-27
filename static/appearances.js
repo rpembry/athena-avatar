@@ -133,15 +133,102 @@ window.makeover=(()=>{
     if(serial!==portraitEpoch)return;
     show({kind:'fit',character,backend:prior?.backend||chosen,photo,generated,retry:prior,loaded:false,crop,label:crop});
   }
-  let noticeTimer;
-  function wardrobeProgress(message,done=false){
+  let noticeTimer,secondsTimer,started,stopTracking;
+  function prepareNotice(box){
+    const title=document.createElement('strong'),time=document.createElement('time');
+    const dismiss=document.createElement('button');
+    time.setAttribute('aria-hidden','true');
+    dismiss.type='button';dismiss.textContent='×';
+    dismiss.setAttribute('aria-label','Dismiss design status');
+    dismiss.onclick=()=>wardrobeProgress('');
+    box.prepend(title,time);box.append(dismiss);
+    // Keep the same live region visible even when a tall video or open
+    // wardrobe scrolls the conversation controls out of view.
+    if(window.IntersectionObserver){
+      const slot=document.createElement('div'),anchor=document.createElement('i');
+      slot.className='designDock';
+      box.before(slot);slot.append(anchor,box);
+      new IntersectionObserver(([entry])=>{
+        slot.classList.toggle('floating',!entry.isIntersecting);
+      },{rootMargin:'-38px 0px'}).observe(anchor);
+    }
+  }
+  function wardrobeProgress(message,done=false,state=done?'saved':'busy',label='Working'){
     const box=$('wardrobeProgress');
     if(!box)return;
     clearTimeout(noticeTimer);
+    if(state!=='busy'||!message){
+      clearInterval(secondsTimer);secondsTimer=null;stopTracking?.();
+    }
+    const text=box.querySelector('span');
     box.hidden=!message;
-    box.querySelector('progress').hidden=done;
-    box.querySelector('span').textContent=message;
-    if(done)noticeTimer=setTimeout(()=>wardrobeProgress(''),5500);
+    if(!message){
+      text.textContent='';
+      return;
+    }
+    if(!box.querySelector('strong'))prepareNotice(box);
+    const title=box.querySelector('strong'),time=box.querySelector('time');
+    const heading={waiting:'Waiting for your reply',saved:'Done',error:'Change stopped'}[state]||label;
+    box.dataset.state=state;
+    time.hidden=box.querySelector('progress').hidden=state!=='busy';
+    box.querySelector('button').hidden=state!=='error'&&state!=='saved';
+    if(title.textContent!==heading)title.textContent=heading;
+    if(text.textContent!==message)text.textContent=message;
+    if(state==='busy'&&!secondsTimer){
+      started=performance.now();
+      const tick=()=>{time.textContent=Math.floor((performance.now()-started)/1000)+'s'};
+      tick();secondsTimer=setInterval(tick,1000);
+    }
+    if(state==='saved')noticeTimer=setTimeout(()=>wardrobeProgress(''),5500);
+  }
+  function wardrobeError(message){wardrobeProgress(message,true,'error')}
+  function voiceDisconnected(){
+    // Voice and image editing use separate connections. Discard unconfirmed
+    // proposals, but keep a submitted HTTP edit and its receipt visible.
+    const box=$('wardrobeProgress');
+    queued='';
+    if(!proposal&&box&&!box.hidden&&['busy','saved','error'].includes(box.dataset.state))return;
+    clear();
+    window.studio?.cancelChanges?.();
+  }
+  function trackDesign(order,current,description){
+    if(!order.confirm||!/^[a-f0-9]{32}$/.test(order.intent))return ()=>{};
+    const stages={
+      waiting:['Waiting for the studio','Your design request was sent.'],
+      preparing:['Preparing','Checking the design and preparing the image…'],
+      generating:[order.garment==='photo'?'Editing photo':'Generating image',description],
+      applying:['Applying design',order.garment==='photo'?'Fitting the edit to the original photo…':'Preparing the new image for Photos…'],
+      saved:['Image saved','Loading the saved image…']
+    };
+    let timer,controller;
+    const stop=()=>{
+      if(stopTracking===stop)stopTracking=null;
+      clearTimeout(timer);controller?.abort();
+    };
+    const active=()=>current()&&stopTracking===stop;
+    async function poll(){
+      if(!active())return;
+      controller=new AbortController();
+      const limit=setTimeout(()=>controller.abort(),5000);
+      try{
+        const {stage,elapsed}=await gallery.request('/design/progress/'+order.intent,{signal:controller.signal});
+        if(!active())return;
+        if(stage==='failed'){wardrobeError('The design failed. Check Photos and usage before retrying.');return}
+        if(stage==='waiting'&&performance.now()-started>=10000){
+          wardrobeProgress('The studio hasn’t confirmed this request yet. Check Photos and usage before retrying.',false,'busy','Status delayed');
+          return;
+        }
+        const [title,message]=stages[stage]||stages.waiting;
+        if(Number.isFinite(elapsed))started=Math.min(started,performance.now()-elapsed*1000);
+        wardrobeProgress(message,false,'busy',title);
+      }catch{
+        if(active())wardrobeProgress('Waiting for an update. Your request hasn’t been resubmitted.',false,'busy','Status delayed');
+      }finally{clearTimeout(limit)}
+      if(active())timer=setTimeout(poll,2000);
+    }
+    stopTracking=stop;
+    timer=setTimeout(poll,2000);
+    return stop;
   }
   function recipient(m){
     const scene=window.ensemble?.context();
@@ -169,8 +256,15 @@ window.makeover=(()=>{
     $('phrase').textContent=which?'Say or type a name, or say “cancel”.':'Say yes, no, or tell me what to change.';
     for(const id of ['portraitLabel','fitComputeLabel','proposalImage','rightsLine','pairPhoto','editDraft','approve'])$(id).hidden=true;
     $('proposal').hidden=false;
+    wardrobeProgress(which?'Who should wear it?':'Say yes, no, or tell me what to change. Nothing has started yet.',false,'waiting');
     $('proposal').scrollIntoView({block:'nearest'});
-    expiry=setTimeout(()=>{if(proposal===item){clear();status('Design review expired. Ask again to continue.')}},150000);
+    expiry=setTimeout(()=>{
+      if(proposal===item){
+        clear();
+        const note='Design review expired. Ask again to continue.';
+        status(note);wardrobeError(note);
+      }
+    },150000);
   }
   function heard(id,played){
     if(proposal?.readback===id&&(!proposal.spoken||played))proposal.heard=true;
@@ -198,8 +292,10 @@ window.makeover=(()=>{
     let p=null,receipt='';
     try{
       if(paid){
-        progress(photoEdit?'Editing '+name+'’s clothes in the photo…':kind==='outfit'?'Creating an outfit for '+name+'…':'Creating one '+kind+'…');
-        const result=await post('/design',m.order);
+        const description=photoEdit?'Editing '+name+'’s clothes in the photo…':kind==='outfit'?'Creating an outfit for '+name+'…':'Creating one '+kind+'…';
+        wardrobeProgress(description,false,'busy','Submitting design');
+        const stop=trackDesign(m.order,current,description);
+        const result=await post('/design',m.order).finally(stop);
         p=result.photo;
         receipt=result.usd==null?'Cost unconfirmed':'est. $'+result.usd.toFixed(4);
         logMessage('Studio','Saved to Photos · '+receipt,'note');
@@ -236,7 +332,7 @@ window.makeover=(()=>{
       }
     }catch(e){
       const error=(e instanceof TypeError?'Connection lost.':e.message)+(paid?' Check Photos and usage before retrying.':'');
-      if(current()){wardrobeProgress(error,true);status(error,true)}
+      if(current()){wardrobeError(error);logMessage('Studio',error,'note')}
       else if(paid)logMessage('Studio',error,'note');
     }
   }
@@ -339,24 +435,39 @@ window.makeover=(()=>{
     $('approve').disabled=!choice;
     $('approve').textContent='Approve local outfit';
     $('phrase').textContent=choice?'Say or type “Approve local outfit”':'Say the outfit name or “Cancel draft”.';
+    wardrobeProgress($('phrase').textContent,false,'waiting');
     status('');$('proposal').scrollIntoView({block:'nearest'});
     expiry=setTimeout(()=>{clear();status('Local review expired.')},5*60*1000);
   }
   async function applyLocal(item){
     if(item!==proposal||!item?.choice)throw Error('Review a local outfit first.');
     const choice=item.choice;clear();
-    if(choice.photo)await studio.usePhoto(choice.photo);
-    else choose(choice.index);
-    status('Using '+choice.name+' · local only',true);
+    const version=revision;
+    wardrobeProgress('Loading '+choice.name+'…');
+    try{
+      if(choice.photo){
+        if(!await studio.usePhoto(choice.photo))throw Error('Could not apply that outfit. Check the active avatar.');
+      }else choose(choice.index);
+      if(version!==revision)return;
+      const note='Using '+choice.name+' · local only';
+      wardrobeProgress(note,true);logMessage('Studio',note,'note');
+    }catch(e){
+      if(version===revision){wardrobeError(e.message);logMessage('Studio',e.message,'note')}
+    }
   }
   function control(m,snapshot){
     // Record the proposal before a text-only turn can finish.
-    if(m.action==='review'||m.action==='which'){try{review(m)}catch(e){status(e.message,true)}return}
+    if(m.action==='review'||m.action==='which'){try{review(m)}catch(e){wardrobeError(e.message);logMessage('Studio',e.message,'note')}return}
     run(async()=>{
       if(['fit','discard','local_apply'].includes(m.action)&&(!snapshot||proposal!==snapshot))
         throw Error('The proposal changed. Please review the latest version.');
       switch(m.action){
-        case 'dress':case 'order':await fulfill(m,snapshot);break;
+        case 'dress':case 'order':
+          try{await fulfill(m,snapshot)}catch(e){
+            if(m.action==='dress'||(snapshot&&snapshot===proposal))wardrobeError(e.message);
+            logMessage('Studio',e.message,'note');
+          }
+          break;
         case 'dismiss':clear();status(m.note);break;
         case 'info':if(snapshot?.review&&proposal===snapshot)clear();status(m.note);break;
         case 'local_draft':localDraft(m.description);break;
@@ -394,7 +505,7 @@ window.makeover=(()=>{
     b.onclick=()=>{b.disabled=true;run(fn).finally(()=>b.disabled=false)};
     return b;
   }
-  function card(f,offline){
+  function card(f,offline,images){
     const card=document.createElement('article');card.className='projectCard';
     const info=document.createElement('div');info.className='jobInfo';
     const title=document.createElement('h2'),note=document.createElement('p');
@@ -424,10 +535,13 @@ window.makeover=(()=>{
           status('Check the face placement and choose a prepared face for this person.');
         }));
       }
-      actions.append(button('Dismiss',()=>{dismissed.add(f.id);card.remove()}));
+      actions.append(button('Dismiss',()=>{dismissed.add(f.id);gallery.forgetImages(card);card.remove()}));
     }
     if(f.status==='ready'||f.photo_id){
-      const img=document.createElement('img');img.alt='';img.src=studioPath(f.rest||'/library/'+f.photo_id+'/image');card.append(img);
+      const img=images.get(f.id)||document.createElement('img');
+      images.delete(f.id);img.alt='';img.dataset.job=f.id;
+      gallery.deferImage(img,f.rest||'/library/'+f.photo_id+'/image');
+      card.append(img);
     }
     card.append(info,actions);return card;
   }
@@ -454,14 +568,16 @@ window.makeover=(()=>{
       if(guest)choices.push(guest);
       $('facePicker').replaceChildren(...choices.map(p=>new Option(p.name+(p.shared?' · Shared':''),p.id)));
       $('facePicker').value=id;
-      $('portraitIcon').src=studioPath(choices.find(p=>p.id===id)?.rest||original.rest);
       lastList=key;
     }
     const jobs=faces.filter(f=>pending(f)||(!dismissed.has(f.id)&&!(f.face_error&&pairedPhotos.has(f.photo_id))&&(
       (f.id===recentReady&&active!==f.id)||(f.status!=='ready'&&f.photo_id))));
     const summary=JSON.stringify(jobs)+offline;
     if(summary!==lastJobs){
-      $('jobs').replaceChildren(...jobs.map(f=>card(f,offline)));
+      const images=new Map([...$('jobs').querySelectorAll('img')].map(img=>[img.dataset.job,img]));
+      const cards=jobs.map(f=>card(f,offline,images));
+      gallery.forgetImages($('jobs'));
+      $('jobs').replaceChildren(...cards);
       lastJobs=summary;
     }
   }
@@ -521,5 +637,5 @@ window.makeover=(()=>{
     if(queued===id)queued='';
     if([proposal?.photo?.id,proposal?.choice?.photo?.id,proposal?.retry?.id].includes(id))clear();
   }
-  return {init,backends,clear,draft,heard,wardrobeProgress,revoke,preview,refresh,savedCouples,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;wardrobeProgress('');window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
+  return {init,backends,clear,draft,heard,wardrobeProgress,wardrobeError,voiceDisconnected,revoke,preview,refresh,savedCouples,restore,queue,control,afterTurn,clearQueue:()=>{queued='';++revision;wardrobeProgress('');window.studio?.cancelChanges?.()},proposal:()=>proposal?.kind==='fit'&&!proposal.loaded?null:proposal};
 })();

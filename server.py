@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import hashlib
+from functools import lru_cache
 import accounts, catalog, personas, couples, sharing, tailoring
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,6 +21,7 @@ import struct
 import wave
 import secrets
 from deployment import setting, workdir
+import torch
 from renderer import Renderer
 from puppeteer import HOP, Speech, Performance
 
@@ -29,6 +31,8 @@ ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "static"
 # Only the reviewed starter pack and application assets belong in the browser.
 STARTER = {
+    "startup.js",
+    "startup.css",
     "personas.js",
     "personas.css",
     "ensemble.js",
@@ -516,20 +520,18 @@ class Session(direction.Director):
                     return
                 if self.aborted:
                     return
-                self.renderer = self.service["animator"]
-                if self.profile != "avatar":
-                    folder = profiles.data_dir(self.profile)
-                    cache_key = (account.key, self.profile)
-                    renderers = self.service["alternates"]
-                    fitted = renderers.pop(cache_key, None)
-                    if fitted is None:
-                        while len(renderers) >= 2:
-                            del renderers[next(iter(renderers))]
-                        fitted = await asyncio.get_running_loop().run_in_executor(
-                            self.service["pool"], Renderer, folder, self.service["models"]
-                        )
-                    profiles.data_dir(self.profile)
-                    renderers[cache_key] = self.renderer = fitted
+                # Validate before and after the potentially slow cold start.
+                folder = profiles.data_dir(self.profile)
+                selected = {self.profile}
+                if self.ensemble:
+                    selected.update(slot["profile"] for slot in self.ensemble["slots"])
+                self.renderer = await asyncio.get_running_loop().run_in_executor(
+                    self.service["pool"], selected_renderer, self.service,
+                    account.key, selected, self.profile, folder,
+                )
+                profiles.data_dir(self.profile)
+                if self.aborted:
+                    return
                 async with asyncio.TaskGroup() as g:
                     self.workers = [
                         g.create_task(self.produce(mode, value, role)),
@@ -540,6 +542,8 @@ class Session(direction.Director):
                         ),
                         g.create_task(self.animate()),
                     ]
+        except torch.OutOfMemoryError:
+            await self.send("error", text="The graphics processor is busy. Try speaking again in a moment.")
         except ExceptionGroup as eg:
             exc = eg.exceptions[0]
             message = (
@@ -556,6 +560,11 @@ class Session(direction.Director):
         finally:
             self.renderer = None
             self.service["active"] = None
+            if self.service.get("release"):
+                self.service["release"].cancel()
+            self.service["release"] = asyncio.get_running_loop().call_later(
+                120, release_idle, self.service
+            )
             self.workers = []
             await self.send("end", cancelled=self.aborted)
 
@@ -793,12 +802,36 @@ async def serve(request):
     return web.FileResponse(FILES[route], headers=headers)
 
 
+def selected_renderer(service, owner=None, selected=(), profile=None, folder=None):
+    # Only the single render worker touches this cache, even on cancellation.
+    cache = service["alternates"]
+    for key in list(cache):
+        if key[0] != owner or key[1] not in selected:
+            del cache[key]
+    if profile is None:
+        if torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+        return
+    key = (owner, profile)
+    if key not in cache:
+        cache[key] = Renderer(folder, service["models"])
+    return cache[key]
+
+
+def release_idle(service):
+    service["release"] = None
+    if service["active"] is None:
+        service["pool"].submit(selected_renderer, service)
+
+
 async def shutdown(app):
     service = app[SERVICE]
     await asyncio.gather(
         *(s.ws.close(code=1001) for s in list(service["sessions"])),
         return_exceptions=True,
     )
+    if service.get("release"):
+        service["release"].cancel()
     service["acoustic"].shutdown(wait=True, cancel_futures=True)
     service["speech"].phone_worker.shutdown(wait=True, cancel_futures=True)
     service["pool"].shutdown(wait=True, cancel_futures=True)
@@ -824,13 +857,12 @@ def main():
     accounts.configure()
     speech = Speech(data, models)
     pool = ThreadPoolExecutor(max_workers=1)
-    model = pool.submit(Renderer, data, models).result()
     with wave.open(str(data / "sample.wav"), "rb") as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (24000, 1, 2)
         sample = w.readframes(w.getnframes())
     host = f"127.0.0.1:{port}"
 
-    app = studio(host, model, models, pool, speech, sample)
+    app = studio(host, models, pool, speech, sample)
     web.run_app(app, path=str(accounts.SOCKET), access_log=None, print=None)
 
 
@@ -871,7 +903,7 @@ async def scoped(request, handler):
                     "/api/cost",
                     "/design/totals",
                 }
-                and not site.startswith("/matte/base/")
+                and not site.startswith(("/matte/base/", "/swatch/"))
             ):
                 raise web.HTTPNotFound()
             if request.query.get("profile", "avatar") != "avatar":
@@ -906,7 +938,52 @@ async def scoped(request, handler):
         return result
 
 
-def studio(host, model, models, pool, speech, sample):
+
+def _chooser_rows():
+    # Returning labels only keeps journals, photos and scene geometry out of
+    # the picker. Recheck availability when opening the actual selection.
+    rows = []
+    for p in personas.collection()["items"]:
+        if p["available"] and not p["archived"]:
+            rows.append(dict(key=p["id"], name=p["name"], group="Avatars",
+                             detail=p["voice"].capitalize()))
+    for p in couples.collection()["items"]:
+        if p["available"]:
+            rows.append(dict(key="couple:" + p["id"], name=p["name"],
+                             group="Couples", detail="Two speakers"))
+    for face in profiles.profiles():
+        if face["status"]=="ready":
+            rows.append(dict(key="face:" + face["id"], name=face["name"],
+                             group="Prepared faces", detail="Shared face" if face.get("shared") else "Face"))
+    return rows
+
+
+async def chooser(request):
+    if accounts.current().demo:
+        raise web.HTTPForbidden()
+    return web.json_response({"items": await asyncio.to_thread(_chooser_rows)}, headers=library.HEADERS)
+
+
+@lru_cache(maxsize=4)
+def _swatch(name):
+    from PIL import Image
+    import io
+
+    with Image.open(ASSETS / (name + ".png")) as picture:
+        picture.thumbnail((400, 225))
+        output = io.BytesIO()
+        picture.save(output, format="WEBP", quality=78)
+    return output.getvalue()
+
+
+async def swatch(request):
+    name = request.match_info["name"]
+    if name not in {"everyday", "strategist", "pilot", "cartographer"}:
+        raise web.HTTPNotFound()
+    return web.Response(body=await asyncio.to_thread(_swatch, name), content_type="image/webp")
+
+
+def studio(host, models, pool, speech, sample):
     @web.middleware
     async def private(request, handler):
         if request.host != host or (
@@ -939,6 +1016,8 @@ def studio(host, model, models, pool, speech, sample):
             )
 
     app = web.Application(client_max_size=13 * 1024**2, middlewares=[private])
+    app.router.add_get("/chooser", chooser)
+    app.router.add_get("/swatch/{name}", swatch)
     personas.install(app, host)
     couples.install(app, host)
     tailoring.install(app, host)
@@ -961,7 +1040,7 @@ def studio(host, model, models, pool, speech, sample):
         alternates={},
         pool=pool,
         acoustic=ThreadPoolExecutor(max_workers=1),
-        animator=model,
+        release=None,
         models=models,
         speech=speech,
         active=None,

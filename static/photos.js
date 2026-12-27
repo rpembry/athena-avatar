@@ -64,9 +64,43 @@
     l.append(el('span','',label),n);
     return l;
   }
+  // Native lazy loading can fetch a screenful of hidden neighbors. Register
+  // only actually visible cards, including scroll clips inside the library.
+  const pendingImages=new WeakMap();
+  const observer=typeof IntersectionObserver==='function'&&new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      const img=entry.target;
+      if(!entry.isIntersecting||!img.isConnected||entry.intersectionRatio<=0)continue;
+      const url=pendingImages.get(img);
+      if(!url)continue;
+      observer.unobserve(img);
+      pendingImages.delete(img);
+      img.src=url;
+    }
+  },{threshold:0.001});
+  function forgetImages(container){
+    if(!observer||!container)return;
+    for(const img of container.querySelectorAll('img')){
+      observer.unobserve(img);
+      pendingImages.delete(img);
+    }
+  }
+  function deferImage(img,src){
+    const path=src&&src.replace(/^(\/(?:library|profiles)\/[a-f0-9]{32})\/(?:image|rest\.jpg|portrait\.jpg)$/, '$1/thumb.jpg');
+    const url=path?studioPath(path==='/back.jpg'||path==='back.jpg'?'mark.svg':path):null;
+    if(url&&(pendingImages.get(img)===url||img.getAttribute('src')===url))return;
+    if(observer)observer.unobserve(img);
+    pendingImages.delete(img);
+    img.removeAttribute('src');
+    if(!url)return;
+    img.loading='lazy';img.decoding='async';img.fetchPriority='low';
+    if(!observer){img.src=url;return}
+    pendingImages.set(img,url);
+    observer.observe(img);
+  }
   function thumb(src,alt) {
-    const img=el('img'); img.alt=alt; img.loading='lazy'; img.decoding='async';
-    if(src)img.src=studioPath(src);
+    const img=el('img');img.alt=alt;
+    deferImage(img,src);
     return img;
   }
   function hint(message='',err=false) {
@@ -169,7 +203,10 @@
       const slot=ui.grid.children[index++];
       if(b!==slot)ui.grid.insertBefore(b,slot||null);
     }
-    while(ui.grid.children.length>index)ui.grid.lastElementChild.remove();
+    while(ui.grid.children.length>index){
+      forgetImages(ui.grid.lastElementChild);
+      ui.grid.lastElementChild.remove();
+    }
     ui.grid.hidden=!match.length;
     ui.noResults.hidden=!!match.length||!photos.size;
     ui.more.hidden=match.length<=visible;
@@ -182,7 +219,7 @@
     const p=current();
     ui.detail.hidden=!p;
     if(!p){
-      ui.previewImage.removeAttribute('src');delete ui.previewImage.dataset.id;
+      deferImage(ui.previewImage,null);delete ui.previewImage.dataset.id;
       ui.original.removeAttribute('href');ui.preview.removeAttribute('href');
       return;
     }
@@ -193,7 +230,7 @@
     ui.location.textContent=p.folder || 'Unfiled';
     ui.preview.href=ui.original.href=studioPath(photoUrl(p.id));
     if(ui.previewImage.dataset.id!==p.id) {
-      ui.previewImage.src=studioPath(photoUrl(p.id));
+      deferImage(ui.previewImage,photoUrl(p.id));
       ui.previewImage.dataset.id=p.id;
     }
     ui.previewImage.alt=p.name; ui.caption.textContent=p.caption||''; ui.caption.hidden=!p.caption;
@@ -228,20 +265,38 @@
     ui.worker.textContent=offline?'Connection lost':worker?'Worker online':'Worker offline';
     ui.worker.classList.toggle('ph-online',worker&&!offline);
     const faceItems=[originals,...[...faces.values()].filter(f=>f.status==='ready')];
-    ui.faces.replaceChildren();
+    const tiles=new Map([...ui.faces.children].map(b=>[b.dataset.key,b]));
+    const buttons=[];
     for (const p of faceItems) {
-      const b=el('button','ph-face');
-      b.type='button'; b.title=p.id==='avatar'?'Restore Avatar':'Activate '+p.name;
+      let b=tiles.get(p.id);
+      if(!b){
+        b=el('button','ph-face');b.type='button';b.dataset.key=p.id;
+        b.append(thumb(p.id==='avatar'?'/back.jpg':p.rest,''),el('span'));
+      }
+      tiles.delete(p.id);buttons.push(b);
+      b.title=p.id==='avatar'?'Restore Avatar':'Activate '+p.name;
       b.setAttribute('aria-pressed',String(active===p.id));
-      b.append(thumb(p.id==='avatar'?'/back.jpg':p.rest,''),el('span','',label(p)));
-      b.onclick=()=>run(()=>activate(p)); ui.faces.append(b);
+      b.lastElementChild.textContent=label(p);
+      b.onclick=()=>run(()=>activate(p));
     }
+    for(const obsolete of tiles.values())forgetImages(obsolete);
+    ui.faces.replaceChildren(...buttons);
     const job=[...faces.values()].find(pending);
     ui.status.hidden=!job;
     if(job) {
       ui.transfer.textContent=job.name+' · '+job.progress+'%';
       ui.progress.value=job.progress;
       ui.jobNote.textContent=offline?'Checking the job again shortly.':job.message;
+    }
+  }
+  let portraitVisible=false;
+  function showPortrait(solo=true){
+    portraitVisible=solo;
+    const icon=$('portraitIcon');
+    const face=faces.get(active);
+    if(icon){
+      icon.hidden=!solo;
+      deferImage(icon,solo?(face?.rest||'/back.jpg'):null);
     }
   }
   async function activate(profile,restore=false,persona=null) {
@@ -259,7 +314,7 @@
     ui.faces.setAttribute('aria-busy','true');
     try{
       const ok=await gs().activate(profile,restore,persona);
-      if(ok!==false) {active=profile.id;drawFaces()}
+      if(ok!==false) {active=profile.id;drawFaces();showPortrait()}
       return ok;
     }finally{ui.faces.removeAttribute('aria-busy');done?.()}
   }
@@ -552,7 +607,7 @@
     drafts.delete(id);
     faces.delete(id);
     if(selected===id)choose('');
-    if(active===id)active='avatar';
+    if(active===id){active='avatar';showPortrait(portraitVisible)}
     window.ensemble?.revoke(id);
     gs().revoke(id,spoken);
     window.makeover.revoke(id);
@@ -584,7 +639,7 @@
     panel('photos');
     ui.file.click();
   }
-  window.gallery={current,activate,activeFace:()=>active,
+  window.gallery={current,activate,showPortrait,deferImage,forgetImages,activeFace:()=>active,
     fullPhotos:()=>[...photos.values()].filter(p=>!p.shared&&['photo','portrait'].includes(p.type)&&p.status==='ready'),
     readyFaces:()=>[...faces.values()].filter(f=>f.status==='ready'),
     hasFace:id=>faces.has(id),visibilityChanged,refreshFaces,request,find:id=>photos.get(id),init,context,photoUpdated,openPhoto,review,looksForStudio,addOutfit};

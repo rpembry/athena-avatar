@@ -280,6 +280,8 @@
     resetPair();
     select(null);
     root.hidden=true;
+    // Changing directly to a new pair or face must not load a fallback solo.
+    queueMicrotask(()=>{if(root.hidden&&!active)window.studio?.resumeSolo?.()});
     for(const node of root.querySelectorAll('select:not(#fullCount):not([id^=fullVoice])'))node.replaceChildren();
   }
   function revoke(id){
@@ -339,7 +341,7 @@
     }
     return people;
   }
-  function couple(row=null,activate=false){
+  function couple(row=null,activate=false,initial=false){
     if(!loaded||busy||window.personas?.isLoading?.()||!window.fullframe)throw Error('Wait for the studio to finish loading.');
     const photo=row&&gallery.fullPhotos().find(p=>p.id===row.scene?.photo);
     if(row&&(!photo||!row.available||!row.scene?.confirm||row.scene.slots.length!==2))
@@ -373,7 +375,7 @@
     });
     $('fullRights').checked=true;
     draw();check();status('Edit either speaker and save your changes, or choose Use scene.');
-    if(activate)return stageScene(true,true)();
+    if(activate)return stageScene(true,!initial)();
   }
   function checkCouples(rows){
     if(!saved||saving)return;
@@ -424,7 +426,7 @@
       finishRender=finish;
       try{
         clearPhotoMenu();
-        rendering=true;status('Loading the scene…');
+        stopExtraMotion();rendering=true;status('Loading the scene…');
         try{
           if(animate)await fullframe.activate(source,people);
           else await fullframe.preview(source,people);
@@ -521,7 +523,7 @@
         if(!current())return;
         const message=e instanceof TypeError?'Connection lost. Reopen the couple to check the photo.':e.message;
         status(message,true);
-        window.makeover?.wardrobeProgress?.(message,true);
+        window.makeover?.wardrobeError?.(message);
         menu.disabled=false;
       }
     };

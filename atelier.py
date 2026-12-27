@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from contextvars import Context
 from datetime import UTC, datetime
 import hashlib
 import io
@@ -13,6 +14,7 @@ import math
 import os
 from pathlib import Path
 import re
+from time import monotonic
 import uuid
 
 import aiohttp
@@ -88,6 +90,24 @@ class DesignError(Exception):
     def __init__(self, message, status=502):
         super().__init__(message)
         self.status = status
+
+
+class _Progress:
+    """Transient status, separate from durable receipts and payment authority."""
+
+    def __init__(self):
+        self.started = monotonic()
+        self.stage = "preparing"
+        self.finished = None
+
+    def set(self, stage):
+        self.stage = stage
+        if stage in ("saved", "failed"):
+            self.finished = monotonic()
+
+    def status(self):
+        end = self.finished if self.finished is not None else monotonic()
+        return dict(stage=self.stage, elapsed=round(end - self.started, 2))
 
 
 def _request(kind, description, *, flat=False):
@@ -361,7 +381,7 @@ def _preserve(response, kind, description, token, flat=False):
         ) from None
 
 
-async def create(kind, description, *, flat=False):
+async def create(kind, description, *, flat=False, progress=None):
     if accounts.current().demo or not accounts.current().paid:
         raise DesignError("Paid designs are unavailable for this session.", 403)
     key = _key()
@@ -376,7 +396,11 @@ async def create(kind, description, *, flat=False):
     usage = {}
     usd = req = None
     try:
+        if progress is not None:
+            progress.set("generating")
         response, req = await _send(route, payload, key)
+        if progress is not None:
+            progress.set("applying")
         usage = _read_usage(response.get("usage"))
         model = response.get("model", MODEL)
         if isinstance(model, str) and (model == MODEL or model.startswith(MODEL + "-")):
@@ -391,12 +415,33 @@ async def create(kind, description, *, flat=False):
 
 def install(app, host, authorize=None):
     lock = asyncio.Lock()
+    reports = {}
 
     def reply(body, status=200):
         return web.json_response(body, status=status, headers=HEADERS)
 
     def fail(reason, status):
         return reply(dict(ok=False, error=reason), status)
+
+    def begin(intent):
+        key = (accounts.current().key, intent)
+        if len(reports) >= 128:
+            _, timer = reports.pop(next(iter(reports)))
+            timer.cancel()
+        progress = _Progress()
+        # Expire even in an idle studio. Keep the submitting request's context
+        # (including account details) out of the timer.
+        timer = asyncio.get_running_loop().call_later(
+            600, reports.pop, key, None, context=Context()
+        )
+        reports[key] = (progress, timer)
+        return progress
+
+    async def status(req):
+        if req.host != host or accounts.current().demo:
+            raise web.HTTPForbidden()
+        row = reports.get((accounts.current().key, req.match_info["intent"]))
+        return reply(row[0].status() if row else dict(stage="waiting", elapsed=0))
 
     async def submit(req):
         if req.host != host or req.headers.get("Origin") != "http://" + host:
@@ -454,11 +499,17 @@ def install(app, host, authorize=None):
                 or authorize is None or not authorize(data)
             ):
                 return fail("That order is no longer current. Ask for a new readback.", 403)
+            progress = begin(data["intent"])
+            saved = False
             try:
                 if edit:
                     import tailoring
-                    return reply(await tailoring.create(data["anchor"], description))
-                return reply(await create(kind, description, flat=True) if flat else await create(kind, description))
+
+                    result = await tailoring.create(data["anchor"], description, progress=progress)
+                else:
+                    result = await create(kind, description, flat=flat, progress=progress)
+                saved = True
+                return reply(result)
             except DesignError as err:
                 return fail(str(err), err.status)
             except Exception:
@@ -466,6 +517,8 @@ def install(app, host, authorize=None):
                     "The design could not be saved. Check the library and usage before retrying.",
                     503,
                 )
+            finally:
+                progress.set("saved" if saved else "failed")
 
     async def local_tee(req):
         if (
@@ -494,3 +547,4 @@ def install(app, host, authorize=None):
     app.router.add_post("/design", submit)
     app.router.add_post("/garment/tee", local_tee)
     app.router.add_get("/design/totals", summary)
+    app.router.add_get(r"/design/progress/{intent:[a-f0-9]{32}}", status)
